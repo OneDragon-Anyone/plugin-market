@@ -55,7 +55,7 @@ export interface LockRelease {
   version: string;
   versionCode: number;
   commit: string;
-  /** 附件身份，见 assetKey()。编号对不上不代表内容变了，比对上摘要就静默改写 */
+  /** 附件身份，见 assetKey()。编号对不上不代表内容变了，哈希一致就静默改写 */
   assetId: string;
   assetName: string;
   size: number;
@@ -69,8 +69,11 @@ export interface LockRelease {
   revokedReason?: "asset_changed" | "missing_asset";
 }
 
-/** 校验没通过的版本：同一个 tag 不再下载复查 */
+/** 校验没通过的版本：同一份包不再下载复查，内容变了才重新校验 */
 interface LockRejection {
+  /** 被拒那份包的身份与哈希：重传原样包不重复下载，重建后哈希不同才重新校验 */
+  assetId?: string;
+  sha256?: string;
   code: WarningCode;
   message: string;
 }
