@@ -120,12 +120,11 @@ jobs:
         with:
           python-version: "3.11"
 
-      # 自带 pnpm 二进制（standalone 不依赖系统 node），所以能排在 setup-node 之前；
-      # 后面 setup-node 的 cache: pnpm 需要 pnpm 已在 PATH 上
+      # 从 registry 装 package.json 指定的 pnpm 版本；排在 setup-node 之前，
+      # 因为后面 cache: pnpm 需要 pnpm 已在 PATH 上，runner 自带的 node 足够跑这一步
       - uses: pnpm/action-setup@v6
         with:
           package_json_file: .tools/package.json
-          standalone: true
 
       - uses: actions/setup-node@v6
         with:
