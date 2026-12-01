@@ -10,6 +10,7 @@
  */
 
 import { notifyRevoked } from "./issues/revoked";
+import { notifyRejected, type RejectedNotice } from "./issues/rejected";
 import { carryOver, fallbackEntry, previousEntry } from "./lib/fallback";
 import { formatSize } from "./lib/format";
 import { type GhAsset, type GhRelease, type RepoSummary, GitHubError, assetDigest, assetKey, github } from "./lib/github";
@@ -92,8 +93,6 @@ async function main(): Promise<void> {
 
 /** 这一个版本这一轮该怎么处理。规划阶段只定性质，落地阶段才动 lock */
 type Decision =
-  /** 下架之后附件又传回原样 恢复收录 */
-  | { kind: "restore"; tag: string; assetId: string }
   /** 附件被重传但内容一致 认下新的附件 id，版本照常收录 */
   | { kind: "adopt"; tag: string; assetId: string }
   | { kind: "revoke"; tag: string; code: "asset_changed" | "missing_asset"; detail: string }
@@ -101,7 +100,7 @@ type Decision =
   | { kind: "warn"; version: string; code: WarningCode; message: string }
   /** 只进构建日志 不影响站点展示 */
   | { kind: "note"; text: string }
-  | { kind: "reject"; tag: string; version: string; code: WarningCode; message: string; assetId: string }
+  | { kind: "reject"; tag: string; version: string; code: WarningCode; message: string }
   /** 新增版本：要下载安装包并跑校验 */
   | { kind: "accept"; tag: string; version: string; asset: GhAsset; commit: string };
 
@@ -244,12 +243,8 @@ function planReleases(
     const locked = lock.releases[tag];
 
     if (locked) {
-      // 下架之后作者又把包传回来了：内容跟市场记录一致，就当没被动过，恢复收录
-      if (locked.revokedAt) {
-        if (!asset || assetDigest(asset) !== locked.sha256) continue;
-        decisions.push({ kind: "restore", tag, assetId: assetKey(asset) });
-        continue;
-      }
+      // 下架就是终局：附件传回来也不再收录
+      if (locked.revokedAt) continue;
       if (!asset) {
         decisions.push({ kind: "revoke", tag, code: "missing_asset", detail: `${assetName} 已从 release 中删除` });
         continue;
@@ -271,9 +266,9 @@ function planReleases(
       continue;
     }
 
-    // 同一份附件不再重复校验；作者重传后是新附件，按没收录过重新走一遍
+    // 拒绝过一次就定论：附件换了也不再给它复查的机会
     const rejected = lock.rejected[tag];
-    if (rejected && rejected.assetId === assetKey(asset)) {
+    if (rejected) {
       decisions.push({ kind: "warn", version, code: rejected.code, message: rejected.message });
       continue;
     }
@@ -282,7 +277,6 @@ function planReleases(
         kind: "reject",
         tag,
         version,
-        assetId: assetKey(asset),
         code: "invalid_package",
         message: `${assetName} 大小 ${formatSize(asset.size)} 超过上限 ${formatSize(maxZipBytes)}`
       });
@@ -364,6 +358,7 @@ async function applyAll(ctx: BuildContext, plans: Plan[]): Promise<Outcome[]> {
 async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
   const { entry, lock, lines, warnings } = job;
   const assetName = `${entry.id}.zip`;
+  const rejectedBefore = new Set(Object.keys(lock.rejected));
 
   for (const decision of job.decisions) {
     switch (decision.kind) {
@@ -377,16 +372,6 @@ async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
         }
         break;
       }
-      case "restore": {
-        const release = lock.releases[decision.tag];
-        delete release.revokedAt;
-        delete release.revokedReason;
-        release.assetId = decision.assetId;
-        // 这个版本不用再等作者处理了 通知那边的账也要跟着销
-        lock.revokedNotified = (lock.revokedNotified ?? []).filter((item) => item !== decision.tag);
-        lines.push(`- 🔄 \`${entry.id}\` ${decision.tag} 附件传回了原来的内容，恢复收录`);
-        break;
-      }
       case "revoke":
         revokeRelease(ctx, entry.id, decision.tag, lock.releases[decision.tag], decision.code, decision.detail, warnings, lines);
         break;
@@ -398,7 +383,6 @@ async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
         break;
       case "reject":
         rejectRelease(lock, decision.tag, {
-          assetId: decision.assetId,
           code: decision.code,
           message: decision.message,
           version: decision.version
@@ -454,6 +438,28 @@ async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
     lines.push(`- ⚠️ \`${entry.id}\` 下架通知发送失败: ${errorMessage(error)}`);
   }
 
+  // 只提醒最新一版：初次收录回溯历史时，老版本被拒是常态，不值得挨个喊
+  const newest = [...job.releases].sort((a, b) => publishedAt(a).localeCompare(publishedAt(b))).at(-1);
+  const freshRejects: RejectedNotice[] = [];
+  for (const [tag, record] of Object.entries(lock.rejected)) {
+    if (rejectedBefore.has(tag) || tag !== newest?.tag_name) continue;
+    freshRejects.push({ tag, message: record.message, publishedAt: publishedAt(newest) });
+  }
+  try {
+    await notifyRejected({
+      target: ctx.issueTarget,
+      entry,
+      repo: job.repo,
+      releases: job.releases,
+      accepted,
+      fresh: freshRejects,
+      lock,
+      log: (line) => lines.push(line)
+    });
+  } catch (error) {
+    lines.push(`- ⚠️ \`${entry.id}\` 校验未通过通知发送失败: ${errorMessage(error)}`);
+  }
+
   if (accepted.length === 0) {
     lines.push(`- ⏸️ \`${entry.id}\` has no accepted release yet, not published`);
     return null;
@@ -493,7 +499,7 @@ async function acceptRelease(
   if (!checked) throw new Error(`missing validation result for ${tag}`);
 
   const reject = (code: WarningCode, message: string) =>
-    rejectRelease(lock, tag, { assetId: assetKey(asset), code, message, version }, warnings, lines, entry.id);
+    rejectRelease(lock, tag, { code, message, version }, warnings, lines, entry.id);
 
   const { check, coverStem } = checked;
   if (!check.result.ok) {
@@ -532,16 +538,16 @@ async function acceptRelease(
   lines.push(`- ✅ \`${entry.id}\` accepted ${tag} (versionCode ${versionCode}, sha256 ${check.sha256.slice(0, 12)})`);
 }
 
-/** 校验没通过：记下这份附件，之后同一个附件不再下载复查 */
+/** 校验没通过：这个版本不再收录，之后也不会再下载复查 */
 function rejectRelease(
   lock: LockPlugin,
   tag: string,
-  rejection: { assetId: string; code: WarningCode; message: string; version: string },
+  rejection: { code: WarningCode; message: string; version: string },
   warnings: PluginWarning[],
   lines: string[],
   entryId: string
 ): void {
-  lock.rejected[tag] = { assetId: rejection.assetId, code: rejection.code, message: rejection.message };
+  lock.rejected[tag] = { code: rejection.code, message: rejection.message };
   warnings.push({ code: rejection.code, message: rejection.message, version: rejection.version });
   lines.push(`- ❌ \`${entryId}\` ${tag} ${rejection.code}: ${rejection.message}`);
 }

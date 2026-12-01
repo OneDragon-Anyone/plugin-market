@@ -69,9 +69,8 @@ export interface LockRelease {
   revokedReason?: "asset_changed" | "missing_asset";
 }
 
-/** 校验没通过 记下当时那个附件 同一个附件不再重复下载校验 */
+/** 校验没通过的版本：同一个 tag 不再下载复查 */
 interface LockRejection {
-  assetId: string;
   code: WarningCode;
   message: string;
 }
@@ -92,6 +91,14 @@ export interface LockPlugin {
   revokedNotified?: string[];
   /** 附件删掉、issue 关掉之后记下的记号 免得每轮重复关 */
   revokedResolved?: string;
+  /** 新版本校验未通过发过的那条 issue */
+  rejectedIssue?: number;
+  /** 那条 issue 里点过名的版本：作者把它们删掉就算处理完了 */
+  rejectedTags?: string[];
+  /** 最近一次被拒版本的发布时间，用来判断作者是否已经发了更新的版本 */
+  rejectedPublishedAt?: string;
+  /** issue 关掉之后记下的记号 免得每轮重复关 */
+  rejectedResolved?: boolean;
 }
 
 type Lock = Record<string, LockPlugin>;
