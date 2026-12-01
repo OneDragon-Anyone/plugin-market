@@ -167,7 +167,7 @@ export interface GhRelease {
 }
 
 /**
- * 附件内容摘要：GitHub 直接给 sha256，不用下载就能比对。
+ * 附件内容哈希：GitHub 直接给 sha256，不用下载就能比对。
  * 老附件没有这个字段，返回 null 表示比不了。
  */
 export function assetDigest(asset: GhAsset): string | null {

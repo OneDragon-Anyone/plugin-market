@@ -1,6 +1,6 @@
 /**
  * 仓库取数：一次 GraphQL 别名查询覆盖本轮所有插件的仓库信息、release 列表、
- * 附件摘要与 tag 指向的提交。
+ * 附件哈希与 tag 指向的提交。
  *
  * 按 20 个仓库一批发出去，整轮只有这一套取数实现，没有备用路径。
  * 某个位置返回 null 说明那个仓库按名字查不到，再按 repoId 单独补一次。
@@ -109,7 +109,7 @@ function buildBatchQuery(count: number): string {
 // ---- 响应映射到内部类型 ----
 
 /**
- * 摘要统一成 REST 的 `sha256:<hex>` 写法。
+ * 哈希统一成 REST 的 `sha256:<hex>` 写法。
  * 两种情况来源不同，比得了才不会把没变过的附件判成被替换。
  */
 function normalizeDigest(digest: string | null): string | null {

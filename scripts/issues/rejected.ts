@@ -33,8 +33,6 @@ function buildBody(repo: RepoSummary, id: string, lines: RejectedNotice[]): stri
       ? `[\`${id}\`](${repo.html_url}) 的 \`${lines[0].tag}\` 没有通过校验，这个版本不会出现在插件市场。`
       : `[\`${id}\`](${repo.html_url}) 有 ${lines.length} 个版本没有通过校验，都没有出现在插件市场。`;
 
-  const which = lines.length === 1 ? "这个 release" : "这些 release";
-
   return [
     `@${repo.owner.login} 你好`,
     "",
@@ -42,7 +40,7 @@ function buildBody(repo: RepoSummary, id: string, lines: RejectedNotice[]): stri
     "",
     ...lines.map((line) => `- \`${line.tag}\`　${line.message}`),
     "",
-    `改好之后重新发一个版本，或者把${which} 删掉，两种都行。做完哪一种，这条 issue 都会自动关闭。`,
+    "改好之后重新发一个版本，通过检验后，这条 issue 会自动关闭。",
     "",
     "市场上其他已收录的版本不受影响。"
   ].join("\n");
@@ -67,7 +65,7 @@ export async function notifyRejected(options: RejectedNoticeOptions): Promise<vo
           "",
           ...fresh.map((line) => `- \`${line.tag}\`　${line.message}`),
           "",
-          "改好后重新发一个版本，或者把这些 release 删掉，两种都行。做完哪一种，这条 issue 都会自动关闭。"
+          "改好之后重新发一个版本，通过检验后，这条 issue 会自动关闭。"
         ].join("\n")
       );
       if (appended) {
@@ -91,7 +89,7 @@ export async function notifyRejected(options: RejectedNoticeOptions): Promise<vo
     return;
   }
 
-  // 没有新的被拒版本 看作者有没有把问题处理掉：发新版收录，或者把坏包删了
+  // 没有新的被拒版本 看作者有没有把问题处理掉：被拒的 tag 重建后收录，或者把坏包删了
   if (lock.rejectedIssue === undefined || lock.rejectedResolved) return;
   const issue = lock.rejectedIssue;
   const close = async (note: string, label: string): Promise<void> => {
@@ -104,14 +102,22 @@ export async function notifyRejected(options: RejectedNoticeOptions): Promise<vo
     lock.rejectedResolved = true;
   };
 
+  const tags = lock.rejectedTags ?? [];
   const at = lock.rejectedPublishedAt;
-  if (at !== undefined && accepted.some((release) => release.publishedAt > at)) {
-    await close("新版本已经通过校验并收录，这条关了。", "新版本已收录");
+  // 同号重建按 tag 认（重传不改发布时间），新发的版本按发布时间认
+  const fixed =
+    accepted.find((release) => tags.includes(release.tag)) ??
+    (at === undefined ? undefined : accepted.find((release) => release.publishedAt > at));
+  if (fixed) {
+    const rebuilt = tags.includes(fixed.tag);
+    await close(
+      rebuilt ? "新版本（重建版）已经通过校验并收录，这条关了。" : "新版本（新建版）已经通过校验并收录，这条关了。",
+      rebuilt ? "重建版已收录" : "新建版已收录"
+    );
     return;
   }
 
   // 坏包还挂在 releases 页上就每轮报一行，让汇总里一直看得到这个插件
-  const tags = lock.rejectedTags ?? [];
   if (tags.length === 0) return;
   for (const tag of tags) {
     if (await releaseAssetStillThere(repo.full_name, releases, `${entry.id}.zip`, tag)) {

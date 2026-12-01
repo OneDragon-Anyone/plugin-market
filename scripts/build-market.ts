@@ -100,7 +100,7 @@ type Decision =
   | { kind: "warn"; version: string; code: WarningCode; message: string }
   /** 只进构建日志 不影响站点展示 */
   | { kind: "note"; text: string }
-  | { kind: "reject"; tag: string; version: string; code: WarningCode; message: string }
+  | { kind: "reject"; tag: string; version: string; assetId: string; sha256: string | null; code: WarningCode; message: string }
   /** 新增版本：要下载安装包并跑校验 */
   | { kind: "accept"; tag: string; version: string; asset: GhAsset; commit: string };
 
@@ -222,8 +222,8 @@ async function planEntry(ctx: BuildContext, entry: MarketSourceEntry, load: Repo
 /**
  * 定下每个版本这一轮的处理方式。
  *
- * 已收录版本只看附件内容：附件换了但摘要一致，说明重传的是同一份文件，客户端照样校验得过；
- * 摘要不同或拿不到才下架。未收录版本里带安装包的要下载校验，这里只登记，不下载。
+ * 已收录版本先看附件 id：没换过就直接跳过，换过才比哈希定去留——
+ * 哈希一致认下新附件，哈希变了就下架。未收录版本里带安装包的要下载校验，这里只登记，不下载。
  */
 function planReleases(
   entry: MarketSourceEntry,
@@ -249,11 +249,14 @@ function planReleases(
         decisions.push({ kind: "revoke", tag, code: "missing_asset", detail: `${assetName} 已从 release 中删除` });
         continue;
       }
-      if (assetKey(asset) !== locked.assetId) {
-        const digest = assetDigest(asset);
-        if (digest !== null && digest === locked.sha256) decisions.push({ kind: "adopt", tag, assetId: assetKey(asset) });
-        else decisions.push({ kind: "revoke", tag, code: "asset_changed", detail: `${assetName} 在收录后被替换` });
-        continue;
+      // id 没变说明附件没换过，内容必然一致
+      if (assetKey(asset) === locked.assetId) continue;
+      const digest = assetDigest(asset);
+      if (digest !== null && digest === locked.sha256) {
+        // 哈希一致，只是重传了同一份包，认下新 id 才能继续统计下载量
+        decisions.push({ kind: "adopt", tag, assetId: assetKey(asset) });
+      } else {
+        decisions.push({ kind: "revoke", tag, code: "asset_changed", detail: `${assetName} 的内容在收录后变了` });
       }
       continue;
     }
@@ -266,17 +269,26 @@ function planReleases(
       continue;
     }
 
-    // 拒绝过一次就定论：附件换了也不再给它复查的机会
+    // 同一份包不重复校验；作者重建后内容变了，就当没收录过重新走一遍
     const rejected = lock.rejected[tag];
     if (rejected) {
-      decisions.push({ kind: "warn", version, code: rejected.code, message: rejected.message });
-      continue;
+      if (rejected.assetId === assetKey(asset)) {
+        decisions.push({ kind: "warn", version, code: rejected.code, message: rejected.message });
+        continue;
+      }
+      const digest = assetDigest(asset);
+      if (digest !== null && digest === rejected.sha256) {
+        decisions.push({ kind: "warn", version, code: rejected.code, message: rejected.message });
+        continue;
+      }
     }
     if (asset.size > maxZipBytes) {
       decisions.push({
         kind: "reject",
         tag,
         version,
+        assetId: assetKey(asset),
+        sha256: assetDigest(asset),
         code: "invalid_package",
         message: `${assetName} 大小 ${formatSize(asset.size)} 超过上限 ${formatSize(maxZipBytes)}`
       });
@@ -364,7 +376,7 @@ async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
     switch (decision.kind) {
       case "adopt": {
         const release = lock.releases[decision.tag];
-        // 编号口径不同不代表内容变了，摘要已经证明一致，不必当成重传来报
+        // 编号口径不同不代表内容变了，哈希已经证明一致，不必当成重传来报
         const previous: unknown = release.assetId;
         release.assetId = decision.assetId;
         if (typeof previous !== "number") {
@@ -383,6 +395,8 @@ async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
         break;
       case "reject":
         rejectRelease(lock, decision.tag, {
+          assetId: decision.assetId,
+          sha256: decision.sha256,
           code: decision.code,
           message: decision.message,
           version: decision.version
@@ -499,7 +513,7 @@ async function acceptRelease(
   if (!checked) throw new Error(`missing validation result for ${tag}`);
 
   const reject = (code: WarningCode, message: string) =>
-    rejectRelease(lock, tag, { code, message, version }, warnings, lines, entry.id);
+    rejectRelease(lock, tag, { assetId: assetKey(asset), sha256: checked.check.sha256, code, message, version }, warnings, lines, entry.id);
 
   const { check, coverStem } = checked;
   if (!check.result.ok) {
@@ -538,16 +552,17 @@ async function acceptRelease(
   lines.push(`- ✅ \`${entry.id}\` accepted ${tag} (versionCode ${versionCode}, sha256 ${check.sha256.slice(0, 12)})`);
 }
 
-/** 校验没通过：这个版本不再收录，之后也不会再下载复查 */
+/** 校验没通过：记下这份附件，同一份不再下载复查，换包后重新校验 */
 function rejectRelease(
   lock: LockPlugin,
   tag: string,
-  rejection: { code: WarningCode; message: string; version: string },
+  rejection: { assetId: string; sha256: string | null; code: WarningCode; message: string; version: string },
   warnings: PluginWarning[],
   lines: string[],
   entryId: string
 ): void {
-  lock.rejected[tag] = { code: rejection.code, message: rejection.message };
+  lock.rejected[tag] = { assetId: rejection.assetId, code: rejection.code, message: rejection.message };
+  if (rejection.sha256 !== null) lock.rejected[tag].sha256 = rejection.sha256;
   warnings.push({ code: rejection.code, message: rejection.message, version: rejection.version });
   lines.push(`- ❌ \`${entryId}\` ${tag} ${rejection.code}: ${rejection.message}`);
 }
