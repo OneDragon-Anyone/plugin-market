@@ -175,6 +175,23 @@ export function assetDigest(asset: GhAsset): string | null {
   return /^sha256:[0-9a-f]{64}$/i.test(digest) ? digest.slice(7).toLowerCase() : null;
 }
 
+/**
+ * 这个版本的安装包现在还挂不挂在 releases 页上。
+ * 列表里没有的不等于删了（一次只给 50 条），单独问一次这个 tag，404 才是真删了。
+ */
+export async function releaseAssetStillThere(
+  repo: string,
+  releases: GhRelease[],
+  assetName: string,
+  tag: string
+): Promise<boolean> {
+  const release =
+    releases.find((item) => item.tag_name === tag) ??
+    (await orNull(github<GhRelease>(`/repos/${repo}/releases/tags/${tag}`)));
+  if (!release) return false;
+  return release.assets.some((item) => item.name === assetName && item.state === "uploaded");
+}
+
 /** 校验流程用它看最新一版 release，构建流程走批量取数，不走这里 */
 export async function listReleases(fullName: string): Promise<GhRelease[]> {
   const releases = await github<GhRelease[]>(`/repos/${fullName}/releases?per_page=50`, {

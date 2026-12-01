@@ -4,7 +4,7 @@
  */
 
 import type { MarketSourceEntry } from "@/lib/types";
-import { assetDigest, closeIssue, github, openIssue, orNull, tryCommentIssue, type GhRelease, type RepoSummary } from "../lib/github";
+import { assetDigest, closeIssue, openIssue, releaseAssetStillThere, tryCommentIssue, type GhRelease, type RepoSummary } from "../lib/github";
 import type { LockPlugin, LockRelease } from "../lib/lock";
 import { issueRef, paragraph, pluginRef } from "./body";
 
@@ -61,18 +61,6 @@ function describeRevoked(releases: GhRelease[], assetName: string): (tag: string
 /** 问题解决时写进 lock 的记号 免得每轮重复关 */
 const RESOLVED_BY_CLEANUP = "leftover attachments removed";
 const RESOLVED_BY_RESTORE = "attachments restored";
-
-/**
- * 这个版本现在还有没有安装包挂在 releases 页上。
- * 列表里没有的不等于删了（一次只给 50 条），单独问一次这个 tag，404 才是真删了。
- */
-async function assetStillThere(repo: string, releases: GhRelease[], assetName: string, tag: string): Promise<boolean> {
-  const release =
-    releases.find((item) => item.tag_name === tag) ??
-    (await orNull(github<GhRelease>(`/repos/${repo}/releases/tags/${tag}`)));
-  if (!release) return false;
-  return release.assets.some((item) => item.name === assetName && item.state === "uploaded");
-}
 
 /** 全下架时插件整条从市场消失 得说一句 免得作者以为被删了 */
 function offlineNote(listed: boolean): string {
@@ -215,7 +203,7 @@ export async function notifyRevoked(options: RevokedNoticeOptions): Promise<void
   // 还有版本挂着附件 全删掉了才算解决；没删完就每轮都报一行 让汇总里一直看得到这个插件
   // 这行不写版本数和待办细节 免得和「恢复上架」混起来 具体事项看 issue
   for (const [tag] of revoked) {
-    if (await assetStillThere(repo.full_name, releases, assetName, tag)) {
+    if (await releaseAssetStillThere(repo.full_name, releases, assetName, tag)) {
       log(`- 📮 ${name} issue ${issueRef(target, issue)} 待作者处理`);
       return;
     }
