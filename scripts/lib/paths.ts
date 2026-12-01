@@ -4,10 +4,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** 代码仓根：本文件在 scripts/lib/ 下，往上两层 */
-export const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 /** 数据仓（market/plugins、policy）与代码仓可以分离；本地开发时通过 MARKET_DATA_DIR 指向数据仓 */
-export const dataDir = resolve(process.env.MARKET_DATA_DIR ?? rootDir);
+const dataDir = resolve(process.env.MARKET_DATA_DIR ?? rootDir);
 export const pluginsDir = join(dataDir, "market", "plugins");
 export const policyPath = join(dataDir, "market", "policy.json");
 

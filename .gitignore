@@ -17,6 +17,11 @@ public/api/
 npm-debug.log*
 pnpm-debug.log*
 
+# Local scratch files
+.tmp/
+.tmp_*/
+tmp/
+
 # Local env
 .env
 .env.*

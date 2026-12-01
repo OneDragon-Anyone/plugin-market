@@ -2,7 +2,7 @@
 
 import { spawn } from "node:child_process";
 
-export interface PythonRun {
+interface PythonRun {
   code: number | null;
   stdout: string;
   stderr: string;

@@ -3,7 +3,7 @@
 // ---- 镜像解析与下载地址 ----
 
 /** 镜像只收这两家，作者填仓库地址，下载路径由构建拼 */
-export type MirrorHost = "cnb" | "gitee";
+type MirrorHost = "cnb" | "gitee";
 
 export interface MirrorRepo {
   host: MirrorHost;
