@@ -33,9 +33,21 @@ jobs:
     # 与文件名、脚本名的干名一致；页面标题是「调用方 job 名 / 这个名字」
     name: build-market
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # 构建与发布合并成一个作业：省下部署作业的容器启动与作业间空档。
+    # 代价是权限没法再按作业拆分，构建阶段也在 OIDC 之下；
+    # 四项权限由调用方在 workflow 级授予，这里不重复声明。
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Normalize site env
-        id: site
+      # 两件事都只是本地计算与一次轻量查询，放在所有检出之前：
+      # 站点地址先归一，工具仓 ref 解析不出来就当场失败，不空跑后面的检出。
+      - name: Resolve inputs & site env
+        id: setup
+        env:
+          REPO: ${{ inputs.tools_repository }}
+          REF: ${{ inputs.tools_ref }}
         run: |
           # 首尾多余的斜杠都收掉 再补一个前导 拼地址才不会出双斜杠
           url=$(printf '%s' "$SITE_URL" | sed 's#/*$##')
@@ -44,6 +56,32 @@ jobs:
           case "$url" in https://?* | http://?*) ;; *) echo "::error::site_url 需要带协议的完整地址"; exit 1 ;; esac
           echo "url=${url}" >> "$GITHUB_OUTPUT"
           echo "base=${base}" >> "$GITHUB_OUTPUT"
+
+          # 仓库变量粘贴时容易带上换行 先清掉再拼地址
+          REPO=$(printf '%s' "$REPO" | tr -d '[:space:]')
+          REF=$(printf '%s' "$REF" | tr -d '[:space:]')
+          if [ -z "$REPO" ]; then
+            echo "::error::调用方没有指定工具仓坐标"
+            exit 1
+          fi
+          if [ -n "$REF" ]; then
+            echo "tools_ref=$REF" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # 留空时取该仓最新的版本 tag，取不到就让这一步失败，不退到默认分支
+          # 不吞 stderr：查询失败和仓里确实没有 tag 要能分开看
+          if ! tags=$(git ls-remote --tags --refs "https://github.com/${REPO}.git" 2>&1); then
+            echo "::error::读取 ${REPO} 的 tag 失败"
+            printf '%s\n' "$tags"
+            exit 1
+          fi
+          latest=$(printf '%s\n' "$tags" \
+            | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -1 || true)
+          if [ -z "$latest" ]; then
+            echo "::error::${REPO} 没有版本 tag"
+            exit 1
+          fi
+          echo "tools_ref=$latest" >> "$GITHUB_OUTPUT"
 
       # 调用方即数据仓（plugin-data）：checkout 默认落在工作区根目录
       - name: Checkout data repository
@@ -70,43 +108,11 @@ jobs:
             git worktree add --orphan -b lock .lock
           fi
 
-      - name: Resolve tools ref
-        id: tools
-        env:
-          REPO: ${{ inputs.tools_repository }}
-          REF: ${{ inputs.tools_ref }}
-        run: |
-          # 仓库变量粘贴时容易带上换行 先清掉再拼地址
-          REPO=$(printf '%s' "$REPO" | tr -d '[:space:]')
-          REF=$(printf '%s' "$REF" | tr -d '[:space:]')
-          if [ -z "$REPO" ]; then
-            echo "::error::调用方没有指定工具仓坐标"
-            exit 1
-          fi
-          if [ -n "$REF" ]; then
-            echo "ref=$REF" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # 留空时取该仓最新的版本 tag，取不到就让这一步失败，不退到默认分支
-          # 不吞 stderr：查询失败和仓里确实没有 tag 要能分开看
-          if ! tags=$(git ls-remote --tags --refs "https://github.com/${REPO}.git" 2>&1); then
-            echo "::error::读取 ${REPO} 的 tag 失败"
-            printf '%s\n' "$tags"
-            exit 1
-          fi
-          latest=$(printf '%s\n' "$tags" \
-            | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -1 || true)
-          if [ -z "$latest" ]; then
-            echo "::error::${REPO} 没有版本 tag"
-            exit 1
-          fi
-          echo "ref=$latest" >> "$GITHUB_OUTPUT"
-
       - name: Checkout plugin-tools
         uses: actions/checkout@v6
         with:
           repository: ${{ inputs.tools_repository }}
-          ref: ${{ steps.tools.outputs.ref }}
+          ref: ${{ steps.setup.outputs.tools_ref }}
           path: .plugin-tools
           persist-credentials: false
 
@@ -141,11 +147,24 @@ jobs:
           TOOLS_DIR: ${{ github.workspace }}/.plugin-tools
           TOOLS_REPOSITORY: ${{ inputs.tools_repository }}
           # 摘要里显示的工具版本就是这个 tag
-          TOOLS_REF: ${{ steps.tools.outputs.ref }}
-          PREVIOUS_API_URL: ${{ steps.site.outputs.url }}${{ steps.site.outputs.base }}/api/v1/
+          TOOLS_REF: ${{ steps.setup.outputs.tools_ref }}
+          PREVIOUS_API_URL: ${{ steps.setup.outputs.url }}${{ steps.setup.outputs.base }}/api/v1/
           MARKET_OPEN_ISSUES: "true"
         run: pnpm market:build
 
+      - name: Build site
+        working-directory: .tools
+        run: pnpm build
+        env:
+          # 站点品牌与客户端名从数据仓 policy.json 读，构建期注入前端
+          MARKET_DATA_DIR: ${{ github.workspace }}
+          PUBLIC_GITHUB_OWNER: ${{ github.repository_owner }}
+          PUBLIC_GITHUB_REPO: ${{ github.event.repository.name }}
+          SITE_URL: ${{ steps.setup.outputs.url }}
+          PUBLIC_BASE_PATH: ${{ steps.setup.outputs.base || '/' }}
+
+      # 站点构建成功之后才提交：构建失败时不会留下这批收录记录
+      # 提交仍在上传与部署之前，部署失败时 lock 会先于线上产物
       - name: Commit lock branch
         working-directory: .lock
         run: |
@@ -157,29 +176,12 @@ jobs:
           git commit -m "chore: update sources lock (${GITHUB_SHA::7})"
           git push origin lock
 
-      - name: Build site
-        working-directory: .tools
-        run: pnpm build
-        env:
-          # 站点品牌与客户端名从数据仓 policy.json 读，构建期注入前端
-          MARKET_DATA_DIR: ${{ github.workspace }}
-          PUBLIC_GITHUB_OWNER: ${{ github.repository_owner }}
-          PUBLIC_GITHUB_REPO: ${{ github.event.repository.name }}
-          SITE_URL: ${{ steps.site.outputs.url }}
-          PUBLIC_BASE_PATH: ${{ steps.site.outputs.base || '/' }}
-
+      # deploy-pages 就是从这份 artifact 发布，合并作业也不省掉这一步
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5
         with:
           path: .tools/dist
 
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
