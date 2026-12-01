@@ -10,6 +10,7 @@
  */
 
 import { notifyRevoked } from "./issues/revoked";
+import { notifyRejected, type RejectedNotice } from "./issues/rejected";
 import { carryOver, fallbackEntry, previousEntry } from "./lib/fallback";
 import { formatSize } from "./lib/format";
 import { type GhAsset, type GhRelease, type RepoSummary, GitHubError, assetDigest, assetKey, github } from "./lib/github";
@@ -357,6 +358,7 @@ async function applyAll(ctx: BuildContext, plans: Plan[]): Promise<Outcome[]> {
 async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
   const { entry, lock, lines, warnings } = job;
   const assetName = `${entry.id}.zip`;
+  const rejectedBefore = new Set(Object.keys(lock.rejected));
 
   for (const decision of job.decisions) {
     switch (decision.kind) {
@@ -434,6 +436,28 @@ async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
     });
   } catch (error) {
     lines.push(`- ⚠️ \`${entry.id}\` 下架通知发送失败: ${errorMessage(error)}`);
+  }
+
+  // 只提醒最新一版：初次收录回溯历史时，老版本被拒是常态，不值得挨个喊
+  const newest = [...job.releases].sort((a, b) => publishedAt(a).localeCompare(publishedAt(b))).at(-1);
+  const freshRejects: RejectedNotice[] = [];
+  for (const [tag, record] of Object.entries(lock.rejected)) {
+    if (rejectedBefore.has(tag) || tag !== newest?.tag_name) continue;
+    freshRejects.push({ tag, message: record.message, publishedAt: publishedAt(newest) });
+  }
+  try {
+    await notifyRejected({
+      target: ctx.issueTarget,
+      entry,
+      repo: job.repo,
+      releases: job.releases,
+      accepted,
+      fresh: freshRejects,
+      lock,
+      log: (line) => lines.push(line)
+    });
+  } catch (error) {
+    lines.push(`- ⚠️ \`${entry.id}\` 校验未通过通知发送失败: ${errorMessage(error)}`);
   }
 
   if (accepted.length === 0) {
