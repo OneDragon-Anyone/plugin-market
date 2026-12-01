@@ -92,8 +92,6 @@ async function main(): Promise<void> {
 
 /** 这一个版本这一轮该怎么处理。规划阶段只定性质，落地阶段才动 lock */
 type Decision =
-  /** 下架之后附件又传回原样 恢复收录 */
-  | { kind: "restore"; tag: string; assetId: string }
   /** 附件被重传但内容一致 认下新的附件 id，版本照常收录 */
   | { kind: "adopt"; tag: string; assetId: string }
   | { kind: "revoke"; tag: string; code: "asset_changed" | "missing_asset"; detail: string }
@@ -244,12 +242,8 @@ function planReleases(
     const locked = lock.releases[tag];
 
     if (locked) {
-      // 下架之后作者又把包传回来了：内容跟市场记录一致，就当没被动过，恢复收录
-      if (locked.revokedAt) {
-        if (!asset || assetDigest(asset) !== locked.sha256) continue;
-        decisions.push({ kind: "restore", tag, assetId: assetKey(asset) });
-        continue;
-      }
+      // 下架就是终局：附件传回来也不再收录
+      if (locked.revokedAt) continue;
       if (!asset) {
         decisions.push({ kind: "revoke", tag, code: "missing_asset", detail: `${assetName} 已从 release 中删除` });
         continue;
@@ -375,16 +369,6 @@ async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
         if (typeof previous !== "number") {
           lines.push(`- ♻️ \`${entry.id}\` ${decision.tag} 附件被重传，内容一致，继续收录`);
         }
-        break;
-      }
-      case "restore": {
-        const release = lock.releases[decision.tag];
-        delete release.revokedAt;
-        delete release.revokedReason;
-        release.assetId = decision.assetId;
-        // 这个版本不用再等作者处理了 通知那边的账也要跟着销
-        lock.revokedNotified = (lock.revokedNotified ?? []).filter((item) => item !== decision.tag);
-        lines.push(`- 🔄 \`${entry.id}\` ${decision.tag} 附件传回了原来的内容，恢复收录`);
         break;
       }
       case "revoke":
