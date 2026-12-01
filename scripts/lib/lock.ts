@@ -69,9 +69,8 @@ export interface LockRelease {
   revokedReason?: "asset_changed" | "missing_asset";
 }
 
-/** 校验没通过 记下当时那个附件 同一个附件不再重复下载校验 */
+/** 校验没通过的版本：同一个 tag 不再下载复查 */
 interface LockRejection {
-  assetId: string;
   code: WarningCode;
   message: string;
 }
