@@ -119,10 +119,15 @@ function releaseAssetUrl(origin: string, repo: string, releasePath: string, tag:
   return `${origin}/${path}${releasePath}/${encodeURIComponent(tag)}/${assetName}`;
 }
 
+/** GitHub 站点地址：Actions 里恒为 github.com，本地与测试时可以指到别的地址 */
+function githubServer(): string {
+  return (process.env.GITHUB_SERVER_URL ?? "https://github.com").replace(/\/+$/, "");
+}
+
 /** 由仓库与 tag 拼 GitHub 下载地址 不依赖上一次索引里记的地址；仓库可以给 owner/repo 或仓库页地址 */
 export function githubAssetUrl(repo: string, tag: string, assetName: string): string {
   const full = repo.replace(/^https?:\/\/github\.com\//, "").replace(/\/+$/, "");
-  return releaseAssetUrl("https://github.com", full, "/releases/download", tag, assetName);
+  return releaseAssetUrl(githubServer(), full, "/releases/download", tag, assetName);
 }
 
 /** 两家的 release 路径格式不一样，cnb 多一层 `/-/` */

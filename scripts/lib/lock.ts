@@ -10,7 +10,7 @@ import { readFile } from "node:fs/promises";
 /** 构建产物：条目 + 每轮都会变的统计值，写盘时分开存 */
 export type BuiltPlugin = PluginEntry & PluginStats;
 
-/** 一次构建的共享状态：原先散在入口顶层的常量集中到这里 */
+/** 一次构建的共享状态与落盘路径 */
 export interface BuildContext {
   now: Date;
   report: string[];
@@ -55,7 +55,8 @@ export interface LockRelease {
   version: string;
   versionCode: number;
   commit: string;
-  assetId: number;
+  /** 附件身份，见 assetKey()。编号对不上不代表内容变了，比对上摘要就静默改写 */
+  assetId: string;
   assetName: string;
   size: number;
   sha256: string;
@@ -69,8 +70,8 @@ export interface LockRelease {
 }
 
 /** 校验没通过 记下当时那个附件 同一个附件不再重复下载校验 */
-export interface LockRejection {
-  assetId: number;
+interface LockRejection {
+  assetId: string;
   code: WarningCode;
   message: string;
 }
@@ -81,6 +82,8 @@ export interface LockPlugin {
   maxVersionCode: number;
   releases: Record<string, LockRelease>;
   rejected: Record<string, LockRejection>;
+  /** readme 缓存对应的提交：对不上就说明这个版本换了 readme，缓存要重新拉 */
+  readmeCommit?: string;
   unreachableSince?: string;
   staleIssue?: number;
   /** 下架通知发过的那条 issue 后续新下架的版本以评论追加 */
@@ -91,4 +94,4 @@ export interface LockPlugin {
   revokedResolved?: string;
 }
 
-export type Lock = Record<string, LockPlugin>;
+type Lock = Record<string, LockPlugin>;

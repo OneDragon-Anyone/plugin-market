@@ -15,9 +15,15 @@ export const policyPath = join(dataDir, "market", "policy.json");
 export const lockDir = resolve(process.env.LOCK_DIR ?? join(rootDir, ".lock"));
 export const lockPath = join(lockDir, "sources.lock.json");
 export const lockCoversDir = join(lockDir, "covers");
+/** readme 拉取结果的缓存：每个插件一份，随 commit 失效 */
+export const lockReadmeDir = join(lockDir, "readme");
 
-/** 站点直接读的索引产物 */
-export const apiDir = join(rootDir, "public", "api", "v1");
+export function readmeCachePath(id: string): string {
+  return join(lockReadmeDir, `${id}.html`);
+}
+
+/** 站点直接读的索引产物；测试时可以指到别处，免得覆盖本地开发产物 */
+export const apiDir = resolve(process.env.MARKET_API_DIR ?? join(rootDir, "public", "api", "v1"));
 
 /** 工具仓检出目录：插件包校验脚本从这里取，构建摘要看的是同一个提交 */
 export const toolsDir = resolve(process.env.TOOLS_DIR ?? ".plugin-tools");

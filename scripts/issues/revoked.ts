@@ -4,15 +4,15 @@
  */
 
 import type { MarketSourceEntry } from "@/lib/types";
-import { assetDigest, github, orNull, closeIssue, openIssue, tryCommentIssue, type GhRelease, type GhRepo } from "../lib/github";
+import { assetDigest, closeIssue, github, openIssue, orNull, tryCommentIssue, type GhRelease, type RepoSummary } from "../lib/github";
 import type { LockPlugin, LockRelease } from "../lib/lock";
 import { issueRef, paragraph, pluginRef } from "./body";
 
-export interface RevokedNoticeOptions {
+interface RevokedNoticeOptions {
   /** 自动 issue 要写进去的仓库 空串表示这轮不发 */
   target: string;
   entry: MarketSourceEntry;
-  repo: GhRepo;
+  repo: RepoSummary;
   releases: GhRelease[];
   /** 这个插件还有没有可发布的版本 全下架时整条会从市场消失 */
   listed: boolean;
@@ -82,7 +82,7 @@ function offlineNote(listed: boolean): string {
 /** 开新 issue 的正文：先说这批版本怎么了 再逐条列指纹 最后给作者出路 */
 function buildRevokedBody(
   entry: MarketSourceEntry,
-  repo: GhRepo,
+  repo: RepoSummary,
   lines: RevokedLine[],
   listed: boolean
 ): string {

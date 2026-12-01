@@ -47,6 +47,16 @@ pnpm market:build
 
 产物写入站点目录下的 `public/api/`（索引、统计与封面，按 API 版本分子目录），该目录由构建生成、不入库。
 
+## 构建取数与缓存
+
+一轮构建只发一次 GitHub 查询：仓库信息、release 列表、附件摘要与 tag 指向的提交都在同一次 GraphQL 查询里取回，按 20 个仓库一批。统计值每轮刷新。个别仓库查不到时单独补查，整批超时就退避重试一次、仍失败再逐仓库单查，任何情况下整轮都不失败。
+
+已收录版本只看附件摘要，不重新下载；只有出现新增版本才会下载安装包、跑校验脚本，并发 3。
+
+readme 的拉取结果按 `primary.commit` 缓存在 lock 分支的 `readme/<id>.html`，commit 对不上才重新拉。缓存的是 GitHub 渲染好的 HTML，进页面前仍会过一遍清洗，清洗规则改了当场生效。
+
+lock 分支只放三样东西：`sources.lock.json`（收录记录）、`covers/`（封面）、`readme/`（readme 缓存）。站点构建成功之后才提交，部署失败不会让收录记录领先于线上产物。
+
 ## 索引镜像
 
 构建会把索引与封面另发一份到 [plugin-mirror](https://cnb.cool/OneDragon-Anyone/plugin-mirror)，与 GitHub Pages 上是同一份文件。仓库根目录的 `plugins.json` 与 `covers/` 供客户端读取。目标仓库配在数据仓 `market/policy.json` 的 `mirror.index` 里（`repo` + `branch`），凭证用环境变量 `CNB_TOKEN`，有该仓读写权限即可。没配或缺凭证时跳过镜像，构建照常出结果。
