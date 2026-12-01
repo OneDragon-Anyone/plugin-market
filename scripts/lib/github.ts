@@ -1,9 +1,17 @@
-/** GitHub REST 客户端、release 读取与 issue / 标签写操作：token、错误类型、数据类型、标签表。 */
+/** GitHub REST / GraphQL 客户端与 issue、标签写操作：token、错误类型、数据类型、标签表。 */
 
-// ---- REST 客户端 ----
+import { requestTimeout } from "./runtime";
 
-const API = "https://api.github.com";
+// ---- 客户端 ----
+
+// 坐标由 Actions 注入，本地与测试时可以指到别的地址
+const API = (process.env.GITHUB_API_URL ?? "https://api.github.com").replace(/\/+$/, "");
+const GRAPHQL = (process.env.GITHUB_GRAPHQL_URL ?? `${API}/graphql`).replace(/\/+$/, "");
 const USER_AGENT = "plugin-market";
+
+function token(): string | undefined {
+  return process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN;
+}
 
 export class GitHubError extends Error {
   constructor(
@@ -22,17 +30,18 @@ interface RequestOptions {
 
 async function request(path: string, options: RequestOptions = {}): Promise<Response> {
   const method = options.method ?? "GET";
-  const token = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN;
+  const bearer = token();
   const response = await fetch(path.startsWith("https://") ? path : `${API}${path}`, {
     method,
     headers: {
       Accept: options.accept ?? "application/vnd.github+json",
       "User-Agent": USER_AGENT,
       "X-GitHub-Api-Version": "2022-11-28",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
       ...(options.body !== undefined ? { "Content-Type": "application/json" } : {})
     },
-    body: options.body === undefined ? undefined : JSON.stringify(options.body)
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    signal: requestTimeout()
   });
   if (!response.ok) {
     const text = (await response.text()).slice(0, 300);
@@ -52,6 +61,32 @@ export async function githubText(path: string, accept: string): Promise<string> 
   return (await request(path, { accept })).text();
 }
 
+/** GraphQL 的错误分两种：部分字段取不到仍带 data，整条失败时 data 为 null */
+interface GraphQlResult<T> {
+  data: T | null;
+  errors: string[];
+}
+
+export async function graphql<T>(query: string, variables: Record<string, string>): Promise<GraphQlResult<T>> {
+  const bearer = token();
+  const response = await fetch(GRAPHQL, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "User-Agent": USER_AGENT,
+      ...(bearer ? { Authorization: `Bearer ${bearer}` } : {})
+    },
+    body: JSON.stringify({ query, variables }),
+    signal: requestTimeout()
+  });
+  const text = await response.text();
+  if (!response.ok) {
+    throw new GitHubError(response.status, `POST graphql -> ${response.status} ${text.slice(0, 300)}`);
+  }
+  const payload = JSON.parse(text) as { data?: T | null; errors?: { message: string }[] };
+  return { data: payload.data ?? null, errors: (payload.errors ?? []).map((error) => error.message) };
+}
+
 export async function orNull<T>(promise: Promise<T>): Promise<T | null> {
   try {
     return await promise;
@@ -61,7 +96,7 @@ export async function orNull<T>(promise: Promise<T>): Promise<T | null> {
   }
 }
 
-export interface GhOwner {
+interface GhOwner {
   login: string;
   type: "User" | "Organization";
   html_url: string;
@@ -79,14 +114,42 @@ export interface GhRepo {
   owner: GhOwner;
 }
 
-export interface GhAsset {
+/**
+ * 构建侧真正会用到的仓库字段。
+ *
+ * 取数是 GraphQL，拿不到 default_branch 和 owner.type，所以这里根本不声明它们：
+ * 以后谁要在构建链路里读，编译期就会报错，而不是拿到空串或恒为 "User" 的假值。
+ */
+export interface RepoSummary {
   id: number;
+  full_name: string;
+  html_url: string;
+  private: boolean;
+  archived: boolean;
+  fork: boolean;
+  stargazers_count: number;
+  owner: { login: string; html_url: string };
+}
+
+export interface GhAsset {
+  /** REST 返回的数字 id；走 GraphQL 取数时没有这个字段 */
+  id?: number;
+  /** GraphQL 的 node id（`RA_...`）。两种口径不通用，统一用 assetKey() 当身份 */
+  nodeId?: string;
   name: string;
   size: number;
   state: string;
   download_count: number;
   browser_download_url: string;
   digest?: string | null;
+}
+
+/**
+ * 附件的身份：REST 与 GraphQL 给的不是同一个东西，只有它两边都认。
+ * 只用来判断「还是不是当初那一个附件」，不出现在索引里。
+ */
+export function assetKey(asset: GhAsset): string {
+  return asset.nodeId ?? (asset.id === undefined ? "" : String(asset.id));
 }
 
 export interface GhRelease {
@@ -99,6 +162,8 @@ export interface GhRelease {
   published_at: string | null;
   body_html?: string;
   assets: GhAsset[];
+  /** tag 指向的提交：批量取数时一起拿回来，新版本收录就不用再单独查一次 */
+  commit?: string;
 }
 
 /**
@@ -110,6 +175,7 @@ export function assetDigest(asset: GhAsset): string | null {
   return /^sha256:[0-9a-f]{64}$/i.test(digest) ? digest.slice(7).toLowerCase() : null;
 }
 
+/** 校验流程用它看最新一版 release，构建流程走批量取数，不走这里 */
 export async function listReleases(fullName: string): Promise<GhRelease[]> {
   const releases = await github<GhRelease[]>(`/repos/${fullName}/releases?per_page=50`, {
     accept: "application/vnd.github.html+json"
@@ -117,12 +183,8 @@ export async function listReleases(fullName: string): Promise<GhRelease[]> {
   return releases.filter((release) => !release.draft && release.tag_name.startsWith("v"));
 }
 
-export async function resolveTagCommit(fullName: string, tag: string): Promise<string> {
-  const commit = await github<{ sha: string }>(`/repos/${fullName}/commits/${encodeURIComponent(tag)}`);
-  return commit.sha;
-}
-
 export async function downloadBytes(url: string, maxBytes: number): Promise<Buffer> {
+  // 不套统一的请求超时：安装包大、链路慢是常态，尺寸上限已经挡住过大的响应
   const response = await fetch(url, { headers: { "User-Agent": USER_AGENT }, redirect: "follow" });
   if (!response.ok) throw new Error(`download ${url} -> ${response.status}`);
   const declared = Number(response.headers.get("content-length") ?? 0);
@@ -202,7 +264,7 @@ export async function ensureLabels(repo: string, names: string[]): Promise<void>
   for (const name of names) await ensureLabel(repo, name);
 }
 
-export interface IssueDraft {
+interface IssueDraft {
   title: string;
   body: string;
   /** 顺带打上的标签 不存在会先建出来 */
