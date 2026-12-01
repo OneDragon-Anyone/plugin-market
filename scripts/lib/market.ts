@@ -37,7 +37,7 @@ function isPositiveInt(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value > 0;
 }
 
-export function checkEntry(data: unknown, file: string, policy: MarketPolicy): string[] {
+function checkEntry(data: unknown, file: string, policy: MarketPolicy): string[] {
   const errors: string[] = [];
   const fail = (message: string) => errors.push(`${file}: ${message}`);
   if (typeof data !== "object" || data === null || Array.isArray(data)) {

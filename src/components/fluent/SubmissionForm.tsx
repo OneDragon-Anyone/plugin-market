@@ -17,7 +17,7 @@ import {
 } from "@fluentui/react-icons";
 import { issueUrl } from "@/lib/site";
 import { withBase } from "@/lib/utils";
-import { RISK_TAGS, ID_PATTERN, TAG_PATTERN, MAX_TAGS, TAG_RULE_HINT } from "@/lib/types";
+import { ID_PATTERN, TAG_PATTERN, MAX_TAGS, TAG_RULE_HINT } from "@/lib/types";
 import { riskLabels } from "@/lib/risk";
 
 const REPO_PATTERN = /^https:\/\/github\.com\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/;

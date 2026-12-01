@@ -11,7 +11,7 @@ import { join } from "node:path";
 
 // ---- 插件包校验 ----
 
-export interface ValidatorResult {
+interface ValidatorResult {
   ok: boolean;
   errors: { code: string; detail: string }[];
   manifest: Record<string, unknown>;
@@ -59,7 +59,7 @@ export async function downloadAndValidate(
   return { result, sha256: createHash("sha256").update(data).digest("hex"), size: data.length };
 }
 
-export interface LatestReleaseCheck {
+interface LatestReleaseCheck {
   errors: string[];
   release?: GhRelease;
   check?: ZipCheck;
