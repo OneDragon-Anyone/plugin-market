@@ -27,6 +27,8 @@ on:
 env:
   SITE_URL: ${{ inputs.site_url || format('https://{0}.github.io', github.repository_owner) }}
   BASE_PATH: ${{ inputs.site_base_path || format('/{0}', github.event.repository.name) }}
+  # 同一 run 重跑时产物名要跟着变，否则会和上一轮遗留的同名产物撞上
+  PAGES_ARTIFACT: pages-${{ github.run_attempt }}
 
 jobs:
   build:
@@ -34,12 +36,10 @@ jobs:
     name: build-market
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # 构建与发布合并成一个作业：省下部署作业的容器启动与作业间空档。
-    # 代价是权限没法再按作业拆分，构建阶段也在 OIDC 之下；
-    # 四项权限由调用方在 workflow 级授予，这里不重复声明。
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    # 构建只需提交 lock 与开 issue，发布权限归 deploy；这里只是收窄调用方授予的上限
+    permissions:
+      contents: write
+      issues: write
     steps:
       # 两件事都只是本地计算与一次轻量查询，放在所有检出之前：
       # 站点地址先归一，工具仓 ref 解析不出来就当场失败，不空跑后面的检出。
@@ -179,12 +179,25 @@ jobs:
           git commit -m "chore: update sources lock (${GITHUB_SHA::7})"
           git push origin lock
 
-      # deploy-pages 就是从这份 artifact 发布，合并作业也不省掉这一步
-      - name: Upload artifact
+      - name: Upload pages artifact
         uses: actions/upload-pages-artifact@v5
         with:
           path: .tools/dist
+          name: ${{ env.PAGES_ARTIFACT }}
 
+  deploy:
+    name: deploy-market
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT }}
