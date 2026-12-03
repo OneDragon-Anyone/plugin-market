@@ -175,6 +175,12 @@ async function handleClosedPullRequest(ctx: BotContext, pr: PullRequest): Promis
   await github(`/repos/${ctx.marketRepo}/git/refs/heads/${pr.head.ref}`, { method: "DELETE" }).catch(() => null);
 }
 
+/** `/sync`：派发一次立即构建，把这次运行的链接回到 issue */
+async function handleSync(ctx: BotContext, issue: Issue): Promise<void> {
+  const link = await dispatchBuild(ctx.marketRepo, ctx.baseBranch);
+  await ctx.comment(issue.number, `已触发立即构建${link ? `：${link}` : ""}。站点与 API 会在几分钟后更新。`);
+}
+
 async function main(): Promise<void> {
   const ctx = new BotContext();
   if (!ctx.marketRepo) throw new Error("GITHUB_REPOSITORY is required");
@@ -540,41 +546,25 @@ function base64(text: string): string {
   return Buffer.from(text, "utf-8").toString("base64");
 }
 
-/** 校验通过后才调用：写条目文件、开 PR、打标签，全程只碰 ctx 绑好的那个仓库 */
+/** 校验通过后才调用：没有 PR 就开一条，已在审核中就按新内容更新，全程只碰 ctx 绑好的那个仓库 */
 async function openPullRequest(ctx: BotContext, issue: Issue, check: ReadyCheck): Promise<void> {
   const entry = check.entry;
-  const branch = `submission/${entry.id}`;
-  const owner = ctx.marketRepo.split("/")[0];
-  // 扫描结论跟着收录结论一起说，不另开 issue；命中了也不拦 PR
-  const scanLines = scanSection(check.scan);
-  const open = await github<{ number: number }[]>(
-    `/repos/${ctx.marketRepo}/pulls?state=open&head=${owner}:${branch}`
-  );
-  if (open.length > 0) {
-    await ctx.comment(
-      issue.number,
-      [`插件 \`${entry.id}\` 已有审核中的 PR #${open[0].number}，请等待维护者处理。`, ...(scanLines.length > 0 ? ["", ...scanLines] : [])].join("\n")
-    );
+  // 一条分支上只会有一条开着的 PR；被关掉的不管，重跑会另开一条
+  const existing = await openPullRequestOf(ctx, branchOf(entry.id));
+  if (!existing) {
+    await createPullRequest(ctx, issue, check);
     return;
   }
+  await refreshPullRequest(ctx, issue, check, existing);
+}
 
-  const base = await github<{ object: { sha: string } }>(
-    `/repos/${ctx.marketRepo}/git/ref/heads/${ctx.baseBranch}`
-  );
-  try {
-    await github(`/repos/${ctx.marketRepo}/git/refs`, {
-      method: "POST",
-      body: { ref: `refs/heads/${branch}`, sha: base.object.sha }
-    });
-  } catch (error) {
-    if (!(error instanceof GitHubError && error.status === 422)) throw error;
-    await github(`/repos/${ctx.marketRepo}/git/refs/heads/${branch}`, {
-      method: "PATCH",
-      body: { sha: base.object.sha, force: true }
-    });
-  }
+async function createPullRequest(ctx: BotContext, issue: Issue, check: ReadyCheck): Promise<void> {
+  const entry = check.entry;
+  const branch = branchOf(entry.id);
+  // 扫描结论跟着收录结论一起说，不另开 issue；命中了也不拦 PR
+  const scanLines = scanSection(check.scan);
+  await ensureBranch(ctx, branch);
 
-  const path = `market/plugins/${entry.id}.json`;
   const message = [
     `feat: 收录 ${entry.id} 插件`,
     "",
@@ -583,12 +573,190 @@ async function openPullRequest(ctx: BotContext, issue: Issue, check: ReadyCheck)
     `Repo: ${entry.repo}`,
     `Repo-Id: ${entry.repoId}`
   ].join("\n");
-  const first = await github<{ content: { sha: string } }>(`/repos/${ctx.marketRepo}/contents/${path}`, {
-    method: "PUT",
-    body: { message, content: base64(formatEntry(entry)), branch }
+  await writeEntry(ctx, branch, entry, message);
+
+  const pr = await github<{ number: number; html_url: string }>(`/repos/${ctx.marketRepo}/pulls`, {
+    method: "POST",
+    body: {
+      title: `feat: 收录 ${entry.id} 插件`,
+      head: branch,
+      base: ctx.baseBranch,
+      body: withRunLog(pullRequestBody(issue, check))
+    }
   });
 
-  const prBody = [
+  entry.review.pr = pr.number;
+  const second = await writeEntry(ctx, branch, entry, `chore: 记录 ${entry.id} 的审核 PR #${pr.number}`);
+  await markValidated(ctx, second.commit.sha);
+  await ctx.addLabels(pr.number, ["submission"]);
+  await ctx.addLabels(issue.number, ["pending"]);
+  await ctx.comment(
+    issue.number,
+    [
+      `校验通过，已创建 PR #${pr.number}，等待维护者审核。合并后插件会在几分钟内出现在网站上。`,
+      ...(scanLines.length > 0 ? ["", ...scanLines] : [])
+    ].join("\n")
+  );
+}
+
+/**
+ * 已有开着的 PR 就直接更新它：内容有变化才在原分支追加一次提交，再把描述换成这次的结果。
+ * 没有变化的空提交会白白刷新 PR 的更新时间，所以内容一致时只回一句。
+ */
+async function refreshPullRequest(
+  ctx: BotContext,
+  issue: Issue,
+  check: ReadyCheck,
+  pr: PullRequest
+): Promise<void> {
+  const entry: MarketSourceEntry = {
+    ...check.entry,
+    review: { ...check.entry.review, pr: pr.number }
+  };
+  const branch = branchOf(entry.id);
+  const scanLines = scanSection(check.scan);
+  const prior = await branchEntry(ctx, branch, entry);
+  if (prior.text === formatEntry(prior.entry)) {
+    await ctx.comment(issue.number, `校验通过，PR #${pr.number} 的内容与本次提交一致，无需更新。`);
+    return;
+  }
+  const commit = await writeEntry(
+    ctx,
+    branch,
+    prior.entry,
+    `chore: 按 #${issue.number} 重新校验更新 ${entry.id}`,
+    prior.sha
+  );
+  await github(`/repos/${ctx.marketRepo}/pulls/${pr.number}`, {
+    method: "PATCH",
+    body: { body: withRunLog(pullRequestBody(issue, check)) }
+  });
+  await markValidated(ctx, commit.commit.sha);
+  await ctx.addLabels(pr.number, ["submission"]);
+  await ctx.addLabels(issue.number, ["pending"]);
+  await ctx.comment(
+    issue.number,
+    [
+      `校验通过，PR #${pr.number} 已按最新正文更新，等待维护者审核。`,
+      ...(scanLines.length > 0 ? ["", ...scanLines] : [])
+    ].join("\n")
+  );
+}
+
+/** 一个插件一条分支，重跑时也落在这一条上 */
+function branchOf(id: string): string {
+  return `submission/${id}`;
+}
+
+function entryPath(entry: MarketSourceEntry): string {
+  return `market/plugins/${entry.id}.json`;
+}
+
+/** 同一条分支上只会有一条开着的 PR，就是这一条 */
+async function openPullRequestOf(ctx: BotContext, branch: string): Promise<PullRequest | null> {
+  const owner = ctx.marketRepo.split("/")[0];
+  const list = await github<PullRequest[]>(
+    `/repos/${ctx.marketRepo}/pulls?state=open&head=${owner}:${branch}`
+  );
+  return list[0] ?? null;
+}
+
+/** 按 base 建分支；同一条分支已经在了就按 base 重置 */
+async function ensureBranch(ctx: BotContext, branch: string): Promise<void> {
+  const sha = (await github<{ object: { sha: string } }>(`/repos/${ctx.marketRepo}/git/ref/heads/${ctx.baseBranch}`))
+    .object.sha;
+  try {
+    await github(`/repos/${ctx.marketRepo}/git/refs`, {
+      method: "POST",
+      body: { ref: `refs/heads/${branch}`, sha }
+    });
+  } catch (error) {
+    if (!(error instanceof GitHubError && error.status === 422)) throw error;
+    await github(`/repos/${ctx.marketRepo}/git/refs/heads/${branch}`, {
+      method: "PATCH",
+      body: { sha, force: true }
+    });
+  }
+}
+
+/**
+ * 读分支上的旧条目。维护者可能已经在 PR 上补过风险标签、加过镜像，这次校验只负责自己那份内容，
+ * 这些字段空着回来时沿用分支上的值，别把它们清掉。原文一并带出，用来判断内容有没有变化。
+ */
+async function branchEntry(
+  ctx: BotContext,
+  branch: string,
+  entry: MarketSourceEntry
+): Promise<{ entry: MarketSourceEntry; text: string | null; sha: string | null }> {
+  const file = await orNull(
+    github<{ content: string; sha: string }>(
+      `/repos/${ctx.marketRepo}/contents/${entryPath(entry)}?ref=${encodeURIComponent(branch)}`
+    )
+  );
+  if (!file) return { entry, text: null, sha: null };
+  const text = Buffer.from(file.content, "base64").toString("utf-8");
+  let prior: MarketSourceEntry;
+  try {
+    prior = JSON.parse(text) as MarketSourceEntry;
+  } catch {
+    // 分支上的文件被手工改坏时按没有处理，这次校验的内容就是唯一来源
+    return { entry, text: null, sha: file.sha };
+  }
+  return {
+    entry: {
+      ...entry,
+      ...(entry.extraRisk?.length || !prior.extraRisk?.length ? {} : { extraRisk: prior.extraRisk }),
+      ...(entry.mirror === undefined && prior.mirror !== undefined ? { mirror: prior.mirror } : {})
+    },
+    text,
+    sha: file.sha
+  };
+}
+
+/** 分支上这份条目当前的 sha；没有这份文件就是 null */
+async function entrySha(ctx: BotContext, branch: string, path: string): Promise<string | null> {
+  const file = await orNull(
+    github<{ sha: string }>(`/repos/${ctx.marketRepo}/contents/${path}?ref=${encodeURIComponent(branch)}`)
+  );
+  return file?.sha ?? null;
+}
+
+/**
+ * 把条目写到分支上；分支上已有这份文件就按它的 sha 覆盖，没有就新建。
+ * 调用方刚读过这份文件时把 sha 传进来（确认不存在就传 null），省掉这次查询。
+ */
+async function writeEntry(
+  ctx: BotContext,
+  branch: string,
+  entry: MarketSourceEntry,
+  message: string,
+  sha?: string | null
+): Promise<{ commit: { sha: string } }> {
+  const path = entryPath(entry);
+  const known = sha === undefined ? await entrySha(ctx, branch, path) : sha;
+  return github<{ commit: { sha: string } }>(`/repos/${ctx.marketRepo}/contents/${path}`, {
+    method: "PUT",
+    body: {
+      message,
+      content: base64(formatEntry(entry)),
+      branch,
+      ...(known ? { sha: known } : {})
+    }
+  });
+}
+
+/** 把校验结论挂在提交上，PR 页面的状态灯就读这一条 */
+async function markValidated(ctx: BotContext, sha: string): Promise<void> {
+  await github(`/repos/${ctx.marketRepo}/statuses/${sha}`, {
+    method: "POST",
+    body: { state: "success", context: "market/validate", description: "Submission bot validated the release asset" }
+  });
+}
+
+/** PR 描述由这次的校验结果重新拼一遍，新建与更新共用 */
+function pullRequestBody(issue: Issue, check: ReadyCheck): string {
+  const scanLines = scanSection(check.scan);
+  return [
     `由提交机器人根据 #${issue.number} 生成，自动校验已通过，等待维护者审核。`,
     "",
     check.preview,
@@ -604,40 +772,6 @@ async function openPullRequest(ctx: BotContext, issue: Issue, check: ReadyCheck)
     "",
     `Closes #${issue.number}`
   ].join("\n");
-  const pr = await github<{ number: number; html_url: string }>(`/repos/${ctx.marketRepo}/pulls`, {
-    method: "POST",
-    body: { title: `feat: 收录 ${entry.id} 插件`, head: branch, base: ctx.baseBranch, body: withRunLog(prBody) }
-  });
-
-  entry.review.pr = pr.number;
-  const second = await github<{ commit: { sha: string } }>(`/repos/${ctx.marketRepo}/contents/${path}`, {
-    method: "PUT",
-    body: {
-      message: `chore: 记录 ${entry.id} 的审核 PR #${pr.number}`,
-      content: base64(formatEntry(entry)),
-      branch,
-      sha: first.content.sha
-    }
-  });
-  await github(`/repos/${ctx.marketRepo}/statuses/${second.commit.sha}`, {
-    method: "POST",
-    body: { state: "success", context: "market/validate", description: "Submission bot validated the release asset" }
-  });
-  await ctx.addLabels(pr.number, ["submission"]);
-  await ctx.addLabels(issue.number, ["pending"]);
-  await ctx.comment(
-    issue.number,
-    [
-      `校验通过，已创建 PR #${pr.number}，等待维护者审核。合并后插件会在几分钟内出现在网站上。`,
-      ...(scanLines.length > 0 ? ["", ...scanLines] : [])
-    ].join("\n")
-  );
-}
-
-/** `/sync`：派发一次立即构建，把这次运行的链接回到 issue */
-async function handleSync(ctx: BotContext, issue: Issue): Promise<void> {
-  const link = await dispatchBuild(ctx.marketRepo, ctx.baseBranch);
-  await ctx.comment(issue.number, `已触发立即构建${link ? `：${link}` : ""}。站点与 API 会在几分钟后更新。`);
 }
 
 // ---- 启动 ----
