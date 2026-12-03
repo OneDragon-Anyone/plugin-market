@@ -285,10 +285,12 @@ const TAGS_SECTION = new RegExp(
 );
 
 function parseTags(body: string): string[] {
-  // [^\S\n] 匹配除换行外的空白，标题下为空时不会把下一节标题当成内容
   const match = TAGS_SECTION.exec(body);
-  if (!match || match[1].trim() === NO_RESPONSE) return [];
-  return normalizeTags(match[1]);
+  if (!match) return [];
+  // 标题下留空时前面的 \n+ 会连空行一起吃掉，把下一节的标题读成标签内容，这里按没填处理
+  const value = match[1].trim();
+  if (!value || value === NO_RESPONSE || value.startsWith("#")) return [];
+  return normalizeTags(value);
 }
 
 function jsonEqual(a: unknown, b: unknown): boolean {
