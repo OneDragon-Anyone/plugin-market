@@ -268,7 +268,8 @@ interface PullRequest {
   merge_commit_sha?: string | null;
   /** 合并时刻，用来兜住没有合并提交的情况 */
   merged_at?: string | null;
-  head: { ref: string; repo: { full_name: string } | null };
+  /** sha 是分支当前的提交，内容没变化时靠它补挂校验状态 */
+  head: { ref: string; sha: string; repo: { full_name: string } | null };
 }
 
 type IssueTrigger = "opened" | "edited" | "reopened" | "recheck";
@@ -612,8 +613,8 @@ async function createPullRequest(ctx: BotContext, issue: Issue, check: ReadyChec
 }
 
 /**
- * 已有开着的 PR 就直接更新它：内容有变化才在原分支追加一次提交，再把描述换成这次的结果。
- * 没有变化的空提交会白白刷新 PR 的更新时间，所以内容一致时只回一句。
+ * 已有开着的 PR 就直接更新它：内容有变化才在原分支追加一次提交，没变化不制造空提交。
+ * 描述和校验状态每次都要同步：上一次可能写完文件就中断了，也可能是别人的 issue 提交同一个插件。
  */
 async function refreshPullRequest(
   ctx: BotContext,
@@ -630,28 +631,29 @@ async function refreshPullRequest(
   const prior = await branchEntry(ctx, branch, entry);
   // 上一次没过时这条 PR 被转成了草稿，这次过了就放回可审核
   if (pr.draft) await setDraft(pr, false);
-  if (prior.text === formatEntry(prior.entry)) {
-    await ctx.comment(issue.number, `校验通过，PR #${pr.number} 的内容与本次提交一致，无需更新。`);
-    return;
-  }
-  const commit = await writeEntry(
-    ctx,
-    branch,
-    prior.entry,
-    `chore: 按 #${issue.number} 重新校验更新 ${entry.id}`,
-    prior.sha
-  );
+  const changed = prior.text !== formatEntry(prior.entry);
+  const commit = changed
+    ? await writeEntry(
+        ctx,
+        branch,
+        prior.entry,
+        `chore: 按 #${issue.number} 重新校验更新 ${entry.id}`,
+        prior.sha
+      )
+    : null;
   await github(`/repos/${ctx.marketRepo}/pulls/${pr.number}`, {
     method: "PATCH",
     body: { body: withRunLog(pullRequestBody(issue, check)) }
   });
-  await markValidated(ctx, commit.commit.sha);
+  await markValidated(ctx, commit?.commit.sha ?? pr.head.sha);
   await ctx.addLabels(pr.number, ["submission"]);
   await ctx.addLabels(issue.number, ["pending"]);
   await ctx.comment(
     issue.number,
     [
-      `校验通过，PR #${pr.number} 已按最新正文更新，等待维护者审核。`,
+      changed
+        ? `校验通过，PR #${pr.number} 内容已更新，等待维护者审核。`
+        : `校验通过，PR #${pr.number} 内容未变更，等待维护者审核。`,
       ...(scanLines.length > 0 ? ["", ...scanLines] : [])
     ].join("\n")
   );
