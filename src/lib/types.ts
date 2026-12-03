@@ -20,8 +20,41 @@ export const ID_PATTERN = /^[a-z][a-z0-9_]*$/;
 /** 标签收英文小写、数字、连字符和中文，中英文都按字符数计，最长 24 个字符 */
 export const TAG_PATTERN = /^[\p{Script=Han}a-z0-9][\p{Script=Han}a-z0-9-]{0,23}$/u;
 export const MAX_TAGS = 8;
-/** 标签规则的人话说明，站点报错与机器人评论共用，避免两处措辞走偏 */
-export const TAG_RULE_HINT = "只能包含中文（推荐）、小写字母、数字、和 -";
+/** 标签规则的人话说明，报错措辞都从这里取 */
+const TAG_RULE_HINT = "只能包含中文（推荐）、小写字母、数字、和 -";
+/**
+ * 投稿正文的章节标题，站点拼正文与机器人解析共用这一份字面。
+ * 数据仓 Issue 表单的字段名要与这里一致，表单渲染出来的标题就是字段名。
+ */
+export const ISSUE_HEADINGS = {
+  repo: "仓库地址",
+  tags: "标签",
+  verify: "验证信息"
+} as const;
+/** 表单没填时 GitHub 写进正文的占位文本，站点留空时也写这个，机器人按「没填」处理 */
+export const NO_RESPONSE = "_No response_";
+
+/** 标签之间的分隔：逗号、顿号、空白都算 */
+const TAG_SEPARATORS = /[,，、\s]+/;
+
+/** 把一行标签文本切成去重后的小写数组，站点切分与机器人解析口径一致 */
+export function normalizeTags(text: string): string[] {
+  return [
+    ...new Set(
+      text
+        .split(TAG_SEPARATORS)
+        .map((tag) => tag.trim().toLowerCase())
+        .filter(Boolean)
+    )
+  ];
+}
+
+/** 标签不合规时给出那句共用的话，两边的报错不再各写一份 */
+export function tagProblem(tags: string[]): string | null {
+  if (tags.length > MAX_TAGS) return `标签最多 ${MAX_TAGS} 个`;
+  if (tags.some((tag) => !TAG_PATTERN.test(tag))) return `标签${TAG_RULE_HINT}`;
+  return null;
+}
 
 export type WarningCode =
   | "version_not_increased"
