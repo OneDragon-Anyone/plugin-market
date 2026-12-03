@@ -1,5 +1,10 @@
 import type { ClientConfigInput, SiteConfig } from "./config";
 
+/**
+ * 站点与脚本共用的市场契约：数据结构，以及字段和投稿正文的校验规则。
+ * 这里不放任何依赖运行环境的东西，浏览器与 Node 两侧都能直接引入。
+ */
+
 export type MarketStatus = "listed" | "hidden" | "deprecated" | "suspended" | "removed";
 
 export const RISK_TAGS = [
@@ -26,7 +31,7 @@ const TAG_RULE_HINT = "只能包含中文（推荐）、小写字母、数字、
  * 投稿正文的章节标题，站点拼正文与机器人解析共用这一份字面。
  * 数据仓 Issue 表单的字段名要与这里一致，表单渲染出来的标题就是字段名。
  */
-export const ISSUE_HEADINGS = {
+export const SUBMISSION_HEADINGS = {
   repo: "仓库地址",
   tags: "标签",
   verify: "验证信息"

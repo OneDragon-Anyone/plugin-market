@@ -16,7 +16,7 @@ import {
   GitHubError
 } from "./lib/github";
 import { formatSize } from "./lib/format";
-import { readPolicy, ID_PATTERN, formatEntry } from "./lib/market";
+import { readPolicy, formatEntry } from "./lib/market";
 import { pluginsDir } from "./lib/paths";
 import { errorMessage, run, withTempDir } from "./lib/runtime";
 import { StepSummary } from "./lib/summary";
@@ -24,7 +24,8 @@ import { checkLatestRelease } from "./lib/validator";
 import { loadClientPackages } from "./scan/client_packages";
 import { describeScan, findingLines, scanZip, type ScanCheck, type ScanReport } from "./scan/client";
 import {
-  ISSUE_HEADINGS,
+  ID_PATTERN,
+  SUBMISSION_HEADINGS,
   NO_RESPONSE,
   normalizeTags,
   tagProblem,
@@ -279,7 +280,7 @@ function parseRepoUrl(body: string): { owner: string; name: string } | null {
 
 /** 正文里标签那一节：`tags:` 行与 `### 标签` / `### Tags` 标题都认，标题字面与站点共用 */
 const TAGS_SECTION = new RegExp(
-  `(?:^|\\n)[^\\S\\n]*(?:tags[^\\S\\n]*[:：]|###\\s*(?:${ISSUE_HEADINGS.tags}|Tags)\\s*\\n+[^\\S\\n]*)([^\\n]*)`,
+  `(?:^|\\n)[^\\S\\n]*(?:tags[^\\S\\n]*[:：]|###\\s*(?:${SUBMISSION_HEADINGS.tags}|Tags)\\s*\\n+[^\\S\\n]*)([^\\n]*)`,
   "i"
 );
 

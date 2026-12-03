@@ -17,7 +17,7 @@ import {
 } from "@fluentui/react-icons";
 import { issueUrl } from "@/lib/site";
 import { withBase } from "@/lib/utils";
-import { ID_PATTERN, ISSUE_HEADINGS, NO_RESPONSE, normalizeTags, tagProblem } from "@/lib/types";
+import { ID_PATTERN, SUBMISSION_HEADINGS, NO_RESPONSE, normalizeTags, tagProblem } from "@/lib/types";
 import { riskLabels } from "@/lib/risk";
 
 const REPO_PATTERN = /^https:\/\/github\.com\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/;
@@ -227,13 +227,13 @@ export const SubmissionForm: React.FC = () => {
     if (!manifest) return;
     const title = `[submission] ${manifest.name}`;
     const body = [
-      `### ${ISSUE_HEADINGS.repo}`,
+      `### ${SUBMISSION_HEADINGS.repo}`,
       repoUrl.trim(),
       "",
-      `### ${ISSUE_HEADINGS.tags}`,
+      `### ${SUBMISSION_HEADINGS.tags}`,
       parsedTags.join(", ") || NO_RESPONSE,
       "",
-      `### ${ISSUE_HEADINGS.verify}`,
+      `### ${SUBMISSION_HEADINGS.verify}`,
       `- ID: \`${manifest.id}\``,
       `- 版本: \`${manifest.version}\` (${manifest.versionCode})`,
       `- 风险: ${manifest.risk.join(", ") || "无"}`
