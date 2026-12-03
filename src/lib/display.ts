@@ -1,5 +1,4 @@
-import type { PluginEntry, PluginRelease, MarketStatus, RiskTag } from "./types";
-import { withBase } from "./utils";
+import type { PluginEntry, PluginRelease, MarketStatus } from "./types";
 
 export const statusLabels: Record<MarketStatus, string> = {
   listed: "已上架",
@@ -9,26 +8,8 @@ export const statusLabels: Record<MarketStatus, string> = {
   removed: "已移除"
 };
 
-export function statusColor(value: MarketStatus): string {
-  if (value === "listed") return "green";
-  if (value === "deprecated") return "orange";
-  if (value === "hidden") return "gray";
-  return "red";
-}
-
-export function riskColor(value: RiskTag): string {
-  if (value === "automation") return "orange";
-  if (value === "account" || value === "process") return "red";
-  if (value === "network" || value === "ocr" || value === "yolo") return "blue";
-  return "gray";
-}
-
 export function primaryRelease(plugin: PluginEntry): PluginRelease | null {
   return plugin.latest ?? plugin.latestBeta;
-}
-
-export function coverUrl(plugin: PluginEntry): string {
-  return plugin.cover ? withBase(`/api/v1/${plugin.cover}`) : "";
 }
 
 export function formatBytes(bytes: number): string {

@@ -44,7 +44,7 @@ interface Snapshot {
   modules: string[];
 }
 
-export function clientPackagesPath(lockDir: string): string {
+function clientPackagesPath(lockDir: string): string {
   return join(lockDir, SNAPSHOT_NAME);
 }
 
@@ -54,7 +54,7 @@ function fileNameOf(url: string): string {
 }
 
 /** uv.lock 是 TOML，这里只取每个 [[package]] 的 name 行，不引 TOML 解析器 */
-export function parseLockNames(text: string): string[] {
+function parseLockNames(text: string): string[] {
   const names = new Set<string>();
   for (const line of text.split("\n")) {
     const match = /^name\s*=\s*"([^"]+)"$/.exec(line.trim());
@@ -64,7 +64,7 @@ export function parseLockNames(text: string): string[] {
 }
 
 /** 发行名换成 import 名，去重排序，保证同一份锁文件每次算出的结果一致 */
-export function toModules(distributions: string[]): string[] {
+function toModules(distributions: string[]): string[] {
   const modules = new Set<string>();
   for (const name of distributions) {
     const overridden = MODULE_OVERRIDES[name.toLowerCase()];
@@ -103,7 +103,7 @@ async function writeSnapshot(lockDir: string, source: string, modules: string[])
   await rm(join(lockDir, LEGACY_SNAPSHOT_NAME), { force: true });
 }
 
-export interface ClientPackages {
+interface ClientPackages {
   /** 白名单：锁文件里的包名 + 客户端模块根 */
   modules: string[];
   /**

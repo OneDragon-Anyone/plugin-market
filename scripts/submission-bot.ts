@@ -10,11 +10,12 @@ import {
   closeIssue as closeIssueRequest,
   commentIssue,
   ensureLabels as ensureRepoLabels,
-  runLink,
+  graphql,
   withRunLog,
   type GhRepo,
   GitHubError
 } from "./lib/github";
+import { dispatchBuild, mergedBuildLink } from "./lib/build-run";
 import { formatSize } from "./lib/format";
 import { readPolicy, formatEntry } from "./lib/market";
 import { pluginsDir } from "./lib/paths";
@@ -39,7 +40,7 @@ import { join } from "node:path";
 
 // ---- 入口：事件分发 ----
 
-export const MAINTAINER_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+const MAINTAINER_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 // 收尾由 PR 关闭触发，pull_request 与 pull_request_target 都认。
 // 前者是默认选择（2026-12-02 起公开仓默认禁止 pull_request_target 启动工作流），
 // 后者留给另配了 Actions 策略放行的数据仓。市场被多个数据仓调用，两种都得支持。
@@ -105,6 +106,8 @@ async function handleSubmission(
               : "")
         ].join("\n")
       );
+      // 已经开出去的 PR 还挂着上一次的结果，转成草稿，别被当成本次结论合并
+      await draftStalePullRequest(ctx, issue, check);
       return;
     }
     await ctx.removeLabels(issue.number, ["rejected", "needs-review"]);
@@ -112,7 +115,7 @@ async function handleSubmission(
   });
 }
 
-export async function handleIssue(
+async function handleIssue(
   ctx: BotContext,
   issue: Issue,
   trigger: IssueTrigger,
@@ -147,16 +150,18 @@ export async function handleIssue(
   await handleSubmission(ctx, issue, policy, trigger === "reopened" ? "recheck" : trigger, byMaintainer);
 }
 
-export async function handleClosedPullRequest(ctx: BotContext, pr: PullRequest): Promise<void> {
+async function handleClosedPullRequest(ctx: BotContext, pr: PullRequest): Promise<void> {
   if (pr.head.repo?.full_name !== ctx.marketRepo || !pr.head.ref.startsWith("submission/")) return;
-  const issueMatch = /Closes #(\d+)/.exec(pr.body ?? "");
-  if (issueMatch) {
-    const issue = Number(issueMatch[1]);
+  // 关闭事件可能比状态慢：维护者关掉又马上打开了，就不能再按旧结论改标签、删分支
+  const current = await orNull(github<{ state: string }>(`/repos/${ctx.marketRepo}/pulls/${pr.number}`));
+  if (current?.state === "open") return;
+  const issue = linkedIssue(pr);
+  if (issue !== null) {
     await ctx.removeLabels(issue, ["pending"]);
     if (pr.merged) {
       await ctx.addLabels(issue, ["approved"]);
       // 合并顺带推开的那次构建也要给到，和 /sync 一样两个链接都在
-      const build = await mergedBuildLink(ctx, pr);
+      const build = await mergedBuildLink(ctx.marketRepo, ctx.baseBranch, pr);
       await ctx.comment(
         issue,
         `PR #${pr.number} 已合并，插件已收录${build ? `：${build}` : ""}。站点与 API 会在几分钟后更新，之后发布新 Release 会自动同步。`
@@ -175,6 +180,12 @@ export async function handleClosedPullRequest(ctx: BotContext, pr: PullRequest):
   await github(`/repos/${ctx.marketRepo}/git/refs/heads/${pr.head.ref}`, { method: "DELETE" }).catch(() => null);
 }
 
+/** `/sync`：派发一次立即构建，把这次运行的链接回到 issue */
+async function handleSync(ctx: BotContext, issue: Issue): Promise<void> {
+  const link = await dispatchBuild(ctx.marketRepo, ctx.baseBranch);
+  await ctx.comment(issue.number, `已触发立即构建${link ? `：${link}` : ""}。站点与 API 会在几分钟后更新。`);
+}
+
 async function main(): Promise<void> {
   const ctx = new BotContext();
   if (!ctx.marketRepo) throw new Error("GITHUB_REPOSITORY is required");
@@ -191,7 +202,7 @@ async function main(): Promise<void> {
     if (body === "/recheck" && issue.state === "open" && (byMaintainer || byAuthor)) {
       await handleIssue(ctx, issue, "recheck", byMaintainer);
     } else if (body === "/sync" && (byMaintainer || byAuthor)) {
-      await triggerBuild(ctx, issue);
+      await handleSync(ctx, issue);
     }
   } else if (CLOSED_PR_EVENTS.has(eventName ?? "") && event.action === "closed") {
     await handleClosedPullRequest(ctx, event.pull_request as PullRequest);
@@ -201,7 +212,7 @@ async function main(): Promise<void> {
 // ---- 运行契约与事件类型 ----
 
 /** 机器人这一轮的环境与 GitHub 写操作，仓库坐标只在这里绑一次 */
-export class BotContext {
+class BotContext {
   readonly marketRepo = (process.env.GITHUB_REPOSITORY ?? "").trim();
   readonly baseBranch = process.env.MARKET_BASE_BRANCH ?? "master";
   readonly siteUrl = process.env.MARKET_SITE_URL ?? "";
@@ -235,7 +246,7 @@ export class BotContext {
   }
 }
 
-export interface Issue {
+interface Issue {
   number: number;
   title: string;
   body: string | null;
@@ -245,32 +256,39 @@ export interface Issue {
   pull_request?: unknown;
 }
 
-export interface PullRequest {
+interface PullRequest {
   number: number;
+  /** GraphQL 的 node id，切草稿只有 GraphQL 能做 */
+  node_id: string;
   merged: boolean;
+  /** 草稿状态的 PR 不显示合并按钮 */
+  draft?: boolean;
   body: string | null;
   /** 合并后在 base 分支上产生的那次提交，rebase 合并可能没有 */
   merge_commit_sha?: string | null;
   /** 合并时刻，用来兜住没有合并提交的情况 */
   merged_at?: string | null;
-  head: { ref: string; repo: { full_name: string } | null };
+  /** sha 是分支当前的提交，内容没变化时靠它补挂校验状态 */
+  head: { ref: string; sha: string; repo: { full_name: string } | null };
 }
 
-export type IssueTrigger = "opened" | "edited" | "reopened" | "recheck";
-export type SubmissionTrigger = "opened" | "edited" | "recheck";
+type IssueTrigger = "opened" | "edited" | "reopened" | "recheck";
+type SubmissionTrigger = "opened" | "edited" | "recheck";
 
 // ---- 提交校验与开 PR ----
 
-export interface SubmissionCheck {
+interface SubmissionCheck {
   errors: string[];
   notes: string[];
   entry?: MarketSourceEntry;
+  /** 已经解出来的插件 ID：失败时也带上，用来找这条提交名下的 PR */
+  id?: string;
   preview?: string;
   /** 收录前那次安全扫描的结论；没跑起来是 null，跟着 notes 一起交给维护者 */
   scan?: ScanReport | null;
 }
 
-export type ReadyCheck = Required<Pick<SubmissionCheck, "entry" | "preview">> & SubmissionCheck;
+type ReadyCheck = Required<Pick<SubmissionCheck, "entry" | "preview">> & SubmissionCheck;
 
 /** 仓库地址不绑标题：全文找第一条 GitHub 链接，手写正文里没有 `### 仓库地址` 也能认 */
 function parseRepoUrl(body: string): { owner: string; name: string } | null {
@@ -453,7 +471,7 @@ async function writeStepSummary(issue: Issue, check: SubmissionCheck): Promise<v
  * 通过就返回待提交的条目、预览表格和扫描结论，不通过就把原因堆进 errors。发 PR、打标签那些是调用方的事。
  * 扫描结论不参与这个判定 —— 它只写进评论给维护者看，拦不拦由人决定。
  */
-export async function checkSubmission(
+async function checkSubmission(
   issue: Issue,
   policy: MarketPolicy,
   workDir: string
@@ -503,7 +521,8 @@ export async function checkSubmission(
 
   const release = await checkLatestRelease(repo.full_name, id, policy, workDir);
   errors.push(...release.errors);
-  if (errors.length > 0 || !release.release || !release.check || !release.zipPath) return { errors, notes };
+  // 到这里 ID 已经解出来了，失败也要带出去：这一轮没过，上一次开出去的 PR 还得有人提醒
+  if (errors.length > 0 || !release.release || !release.check || !release.zipPath) return { errors, notes, id };
 
   // 扫描结论只进评论，不进 errors：它说明这个包有什么问题，收录与否仍由自动校验和维护者决定
   const scan = await scanSubmission(workDir, release.zipPath, notes, policy);
@@ -540,41 +559,25 @@ function base64(text: string): string {
   return Buffer.from(text, "utf-8").toString("base64");
 }
 
-/** 校验通过后才调用：写条目文件、开 PR、打标签，全程只碰 ctx 绑好的那个仓库 */
-export async function openPullRequest(ctx: BotContext, issue: Issue, check: ReadyCheck): Promise<void> {
+/** 校验通过后才调用：没有 PR 就开一条，已在审核中就按新内容更新，全程只碰 ctx 绑好的那个仓库 */
+async function openPullRequest(ctx: BotContext, issue: Issue, check: ReadyCheck): Promise<void> {
   const entry = check.entry;
-  const branch = `submission/${entry.id}`;
-  const owner = ctx.marketRepo.split("/")[0];
-  // 扫描结论跟着收录结论一起说，不另开 issue；命中了也不拦 PR
-  const scanLines = scanSection(check.scan);
-  const open = await github<{ number: number }[]>(
-    `/repos/${ctx.marketRepo}/pulls?state=open&head=${owner}:${branch}`
-  );
-  if (open.length > 0) {
-    await ctx.comment(
-      issue.number,
-      [`插件 \`${entry.id}\` 已有审核中的 PR #${open[0].number}，请等待维护者处理。`, ...(scanLines.length > 0 ? ["", ...scanLines] : [])].join("\n")
-    );
+  // 一条分支上只会有一条开着的 PR；被关掉的不管，重跑会另开一条
+  const existing = await openPullRequestOf(ctx, branchOf(entry.id));
+  if (!existing) {
+    await createPullRequest(ctx, issue, check);
     return;
   }
+  await refreshPullRequest(ctx, issue, check, existing);
+}
 
-  const base = await github<{ object: { sha: string } }>(
-    `/repos/${ctx.marketRepo}/git/ref/heads/${ctx.baseBranch}`
-  );
-  try {
-    await github(`/repos/${ctx.marketRepo}/git/refs`, {
-      method: "POST",
-      body: { ref: `refs/heads/${branch}`, sha: base.object.sha }
-    });
-  } catch (error) {
-    if (!(error instanceof GitHubError && error.status === 422)) throw error;
-    await github(`/repos/${ctx.marketRepo}/git/refs/heads/${branch}`, {
-      method: "PATCH",
-      body: { sha: base.object.sha, force: true }
-    });
-  }
+async function createPullRequest(ctx: BotContext, issue: Issue, check: ReadyCheck): Promise<void> {
+  const entry = check.entry;
+  const branch = branchOf(entry.id);
+  // 扫描结论跟着收录结论一起说，不另开 issue；命中了也不拦 PR
+  const scanLines = scanSection(check.scan);
+  await ensureBranch(ctx, branch);
 
-  const path = `market/plugins/${entry.id}.json`;
   const message = [
     `feat: 收录 ${entry.id} 插件`,
     "",
@@ -583,12 +586,220 @@ export async function openPullRequest(ctx: BotContext, issue: Issue, check: Read
     `Repo: ${entry.repo}`,
     `Repo-Id: ${entry.repoId}`
   ].join("\n");
-  const first = await github<{ content: { sha: string } }>(`/repos/${ctx.marketRepo}/contents/${path}`, {
-    method: "PUT",
-    body: { message, content: base64(formatEntry(entry)), branch }
+  await writeEntry(ctx, branch, entry, message);
+
+  const pr = await github<{ number: number; html_url: string }>(`/repos/${ctx.marketRepo}/pulls`, {
+    method: "POST",
+    body: {
+      title: `feat: 收录 ${entry.id} 插件`,
+      head: branch,
+      base: ctx.baseBranch,
+      body: withRunLog(pullRequestBody(issue, check))
+    }
   });
 
-  const prBody = [
+  entry.review.pr = pr.number;
+  const second = await writeEntry(ctx, branch, entry, `chore: 记录 ${entry.id} 的审核 PR #${pr.number}`);
+  await markValidated(ctx, second.commit.sha);
+  await ctx.addLabels(pr.number, ["submission"]);
+  await ctx.addLabels(issue.number, ["pending"]);
+  await ctx.comment(
+    issue.number,
+    [
+      `校验通过，已创建 PR #${pr.number}，等待维护者审核。合并后插件会在几分钟内出现在网站上。`,
+      ...(scanLines.length > 0 ? ["", ...scanLines] : [])
+    ].join("\n")
+  );
+}
+
+/**
+ * 已有开着的 PR 就直接更新它：内容有变化才在原分支追加一次提交，没变化不制造空提交。
+ * 描述和校验状态每次都要同步：上一次可能写完文件就中断了，也可能是别人的 issue 提交同一个插件。
+ */
+async function refreshPullRequest(
+  ctx: BotContext,
+  issue: Issue,
+  check: ReadyCheck,
+  pr: PullRequest
+): Promise<void> {
+  const entry: MarketSourceEntry = {
+    ...check.entry,
+    review: { ...check.entry.review, pr: pr.number }
+  };
+  const branch = branchOf(entry.id);
+  const scanLines = scanSection(check.scan);
+  const prior = await branchEntry(ctx, branch, entry);
+  // 上一次没过时这条 PR 被转成了草稿，这次过了就放回可审核
+  if (pr.draft) await setDraft(pr, false);
+  const changed = prior.text !== formatEntry(prior.entry);
+  const commit = changed
+    ? await writeEntry(
+        ctx,
+        branch,
+        prior.entry,
+        `chore: 按 #${issue.number} 重新校验更新 ${entry.id}`,
+        prior.sha
+      )
+    : null;
+  await github(`/repos/${ctx.marketRepo}/pulls/${pr.number}`, {
+    method: "PATCH",
+    body: { body: withRunLog(pullRequestBody(issue, check)) }
+  });
+  await markValidated(ctx, commit?.commit.sha ?? pr.head.sha);
+  await ctx.addLabels(pr.number, ["submission"]);
+  await ctx.addLabels(issue.number, ["pending"]);
+  await ctx.comment(
+    issue.number,
+    [
+      changed
+        ? `校验通过，PR #${pr.number} 内容已更新，等待维护者审核。`
+        : `校验通过，PR #${pr.number} 内容未变更，等待维护者审核。`,
+      ...(scanLines.length > 0 ? ["", ...scanLines] : [])
+    ].join("\n")
+  );
+}
+
+/** 一个插件一条分支，重跑时也落在这一条上 */
+function branchOf(id: string): string {
+  return `submission/${id}`;
+}
+
+function entryPath(entry: MarketSourceEntry): string {
+  return `market/plugins/${entry.id}.json`;
+}
+
+/** PR 正文里的 `Closes #N`，用来认定这条 PR 是替哪条 issue 开的；认不出就是没关联 */
+function linkedIssue(pr: PullRequest): number | null {
+  const match = /Closes #(\d+)/.exec(pr.body ?? "");
+  return match ? Number(match[1]) : null;
+}
+
+/** 草稿状态的 PR 没有合并按钮，重跑过了再切回来 */
+async function setDraft(pr: PullRequest, draft: boolean): Promise<void> {
+  const mutation = draft
+    ? "mutation($id: ID!) { convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { isDraft } } }"
+    : "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } } }";
+  const { errors } = await graphql(mutation, { id: pr.node_id });
+  if (errors.length > 0) throw new Error(`PR #${pr.number} 切换草稿失败：${errors.join("；")}`);
+}
+
+/**
+ * 校验没过时把它那条还开着的 PR 转成草稿：它仍挂着上一次的结果，草稿状态挡掉合并按钮。
+ * 只认归本 issue 的那条：同一插件被别人提交时，不该动别人的 PR。
+ */
+async function draftStalePullRequest(ctx: BotContext, issue: Issue, check: SubmissionCheck): Promise<void> {
+  const id = check.entry?.id ?? check.id;
+  if (!id) return;
+  const pr = await openPullRequestOf(ctx, branchOf(id));
+  if (!pr || pr.draft || linkedIssue(pr) !== issue.number) return;
+  await setDraft(pr, true);
+}
+
+/** 同一条分支上只会有一条开着的 PR，就是这一条 */
+async function openPullRequestOf(ctx: BotContext, branch: string): Promise<PullRequest | null> {
+  const owner = ctx.marketRepo.split("/")[0];
+  const list = await github<PullRequest[]>(
+    `/repos/${ctx.marketRepo}/pulls?state=open&head=${owner}:${branch}`
+  );
+  return list[0] ?? null;
+}
+
+/** 按 base 建分支；同一条分支已经在了就按 base 重置 */
+async function ensureBranch(ctx: BotContext, branch: string): Promise<void> {
+  const sha = (await github<{ object: { sha: string } }>(`/repos/${ctx.marketRepo}/git/ref/heads/${ctx.baseBranch}`))
+    .object.sha;
+  try {
+    await github(`/repos/${ctx.marketRepo}/git/refs`, {
+      method: "POST",
+      body: { ref: `refs/heads/${branch}`, sha }
+    });
+  } catch (error) {
+    if (!(error instanceof GitHubError && error.status === 422)) throw error;
+    await github(`/repos/${ctx.marketRepo}/git/refs/heads/${branch}`, {
+      method: "PATCH",
+      body: { sha, force: true }
+    });
+  }
+}
+
+/**
+ * 读分支上的旧条目。维护者可能已经在 PR 上补过风险标签、加过镜像，这次校验只负责自己那份内容，
+ * 这些字段空着回来时沿用分支上的值，别把它们清掉。原文一并带出，用来判断内容有没有变化。
+ */
+async function branchEntry(
+  ctx: BotContext,
+  branch: string,
+  entry: MarketSourceEntry
+): Promise<{ entry: MarketSourceEntry; text: string | null; sha: string | null }> {
+  const file = await orNull(
+    github<{ content: string; sha: string }>(
+      `/repos/${ctx.marketRepo}/contents/${entryPath(entry)}?ref=${encodeURIComponent(branch)}`
+    )
+  );
+  if (!file) return { entry, text: null, sha: null };
+  const text = Buffer.from(file.content, "base64").toString("utf-8");
+  let prior: MarketSourceEntry;
+  try {
+    prior = JSON.parse(text) as MarketSourceEntry;
+  } catch {
+    // 分支上的文件被手工改坏时按没有处理，这次校验的内容就是唯一来源
+    return { entry, text: null, sha: file.sha };
+  }
+  return {
+    entry: {
+      ...entry,
+      ...(entry.extraRisk?.length || !prior.extraRisk?.length ? {} : { extraRisk: prior.extraRisk }),
+      ...(entry.mirror === undefined && prior.mirror !== undefined ? { mirror: prior.mirror } : {})
+    },
+    text,
+    sha: file.sha
+  };
+}
+
+/** 分支上这份条目当前的 sha；没有这份文件就是 null */
+async function entrySha(ctx: BotContext, branch: string, path: string): Promise<string | null> {
+  const file = await orNull(
+    github<{ sha: string }>(`/repos/${ctx.marketRepo}/contents/${path}?ref=${encodeURIComponent(branch)}`)
+  );
+  return file?.sha ?? null;
+}
+
+/**
+ * 把条目写到分支上；分支上已有这份文件就按它的 sha 覆盖，没有就新建。
+ * 调用方刚读过这份文件时把 sha 传进来（确认不存在就传 null），省掉这次查询。
+ */
+async function writeEntry(
+  ctx: BotContext,
+  branch: string,
+  entry: MarketSourceEntry,
+  message: string,
+  sha?: string | null
+): Promise<{ commit: { sha: string } }> {
+  const path = entryPath(entry);
+  const known = sha === undefined ? await entrySha(ctx, branch, path) : sha;
+  return github<{ commit: { sha: string } }>(`/repos/${ctx.marketRepo}/contents/${path}`, {
+    method: "PUT",
+    body: {
+      message,
+      content: base64(formatEntry(entry)),
+      branch,
+      ...(known ? { sha: known } : {})
+    }
+  });
+}
+
+/** 把校验结论挂在提交上，PR 页面的状态灯就读这一条 */
+async function markValidated(ctx: BotContext, sha: string): Promise<void> {
+  await github(`/repos/${ctx.marketRepo}/statuses/${sha}`, {
+    method: "POST",
+    body: { state: "success", context: "market/validate", description: "Submission bot validated the release asset" }
+  });
+}
+
+/** PR 描述由这次的校验结果重新拼一遍，新建与更新共用 */
+function pullRequestBody(issue: Issue, check: ReadyCheck): string {
+  const scanLines = scanSection(check.scan);
+  return [
     `由提交机器人根据 #${issue.number} 生成，自动校验已通过，等待维护者审核。`,
     "",
     check.preview,
@@ -604,107 +815,6 @@ export async function openPullRequest(ctx: BotContext, issue: Issue, check: Read
     "",
     `Closes #${issue.number}`
   ].join("\n");
-  const pr = await github<{ number: number; html_url: string }>(`/repos/${ctx.marketRepo}/pulls`, {
-    method: "POST",
-    body: { title: `feat: 收录 ${entry.id} 插件`, head: branch, base: ctx.baseBranch, body: withRunLog(prBody) }
-  });
-
-  entry.review.pr = pr.number;
-  const second = await github<{ commit: { sha: string } }>(`/repos/${ctx.marketRepo}/contents/${path}`, {
-    method: "PUT",
-    body: {
-      message: `chore: 记录 ${entry.id} 的审核 PR #${pr.number}`,
-      content: base64(formatEntry(entry)),
-      branch,
-      sha: first.content.sha
-    }
-  });
-  await github(`/repos/${ctx.marketRepo}/statuses/${second.commit.sha}`, {
-    method: "POST",
-    body: { state: "success", context: "market/validate", description: "Submission bot validated the release asset" }
-  });
-  await ctx.addLabels(pr.number, ["submission"]);
-  await ctx.addLabels(issue.number, ["pending"]);
-  await ctx.comment(
-    issue.number,
-    [
-      `校验通过，已创建 PR #${pr.number}，等待维护者审核。合并后插件会在几分钟内出现在网站上。`,
-      ...(scanLines.length > 0 ? ["", ...scanLines] : [])
-    ].join("\n")
-  );
-}
-
-// ---- 构建运行链接 ----
-
-/** 构建工作流：派发、查运行都从这里取，改名只改一处 */
-const BUILD_WORKFLOW = "build-market.yml";
-/** 运行是异步建出来的，轮询就按这个间隔 */
-const POLL_INTERVAL_MS = 2000;
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-interface BuildRun {
-  id: string;
-  /** 工作流自己的名字，运行一创建就带着，不用等 job */
-  name: string;
-  url: string;
-}
-
-/** 构建工作流的 API 前缀，派发和查运行都从这里长出来 */
-function buildApi(ctx: BotContext): string {
-  return `/repos/${ctx.marketRepo}/actions/workflows/${BUILD_WORKFLOW}`;
-}
-
-async function latestBuildRun(query: string): Promise<BuildRun | null> {
-  try {
-    const runs = await github<{ workflow_runs: { id: number; name: string; html_url: string }[] }>(query);
-    const latest = runs.workflow_runs[0];
-    return latest ? { id: String(latest.id), name: latest.name, url: latest.html_url } : null;
-  } catch {
-    // 查运行失败只是少一条链接，不影响主流程
-    return null;
-  }
-}
-
-/** 轮询到运行出现；skipId 用来跳过派发之前就在的那一轮 */
-async function waitForBuildRun(query: string, skipId?: string): Promise<BuildRun | null> {
-  for (let round = 0; round < 4; round++) {
-    if (round > 0) await sleep(POLL_INTERVAL_MS);
-    const run = await latestBuildRun(query);
-    if (run && run.id !== skipId) return run;
-  }
-  return null;
-}
-
-export async function triggerBuild(ctx: BotContext, issue: Issue): Promise<void> {
-  const runs = `${buildApi(ctx)}/runs?event=workflow_dispatch&per_page=1`;
-  // 派发前先记下当前最新的一轮，之后只认领 id 变了的，免得把上一次 /sync 当成这一轮
-  const previous = await latestBuildRun(runs);
-  await github(`${buildApi(ctx)}/dispatches`, { method: "POST", body: { ref: ctx.baseBranch } });
-  const run = await waitForBuildRun(runs, previous?.id);
-  const link = run ? `：${runLink(run.name, run.url)}` : "";
-  await ctx.comment(issue.number, `已触发立即构建${link}。站点与 API 会在几分钟后更新。`);
-}
-
-/** 合并起的那次构建怎么找：认合并提交，认不到就按时间兜 */
-function mergedBuildQuery(ctx: BotContext, pr: PullRequest): string {
-  const runs = `${buildApi(ctx)}/runs`;
-  // 同一个提交上可能还有手动派发的构建，只认 push 的那次
-  if (pr.merge_commit_sha) return `${runs}?event=push&head_sha=${pr.merge_commit_sha}&per_page=1`;
-  // rebase 合并没有合并提交，退到这次合并之后起来的 push 构建；连时间都没有就宁可不带
-  if (!pr.merged_at) return "";
-  const created = encodeURIComponent(`>=${pr.merged_at}`);
-  return `${runs}?event=push&branch=${ctx.baseBranch}&created=${created}&per_page=1`;
-}
-
-/**
- * 合并会往 base 分支推一次，构建跟着起来，于是这里同样有两次运行。
- * 这次构建不是谁派发的，只能按合并提交去认领；认不到就不带，不让整条评论失败。
- */
-async function mergedBuildLink(ctx: BotContext, pr: PullRequest): Promise<string> {
-  const query = mergedBuildQuery(ctx, pr);
-  const run = query ? await waitForBuildRun(query) : null;
-  return run ? runLink(run.name, run.url) : "";
 }
 
 // ---- 启动 ----
