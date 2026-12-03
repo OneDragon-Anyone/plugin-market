@@ -152,6 +152,9 @@ async function handleIssue(
 
 async function handleClosedPullRequest(ctx: BotContext, pr: PullRequest): Promise<void> {
   if (pr.head.repo?.full_name !== ctx.marketRepo || !pr.head.ref.startsWith("submission/")) return;
+  // 关闭事件可能比状态慢：维护者关掉又马上打开了，就不能再按旧结论改标签、删分支
+  const current = await orNull(github<{ state: string }>(`/repos/${ctx.marketRepo}/pulls/${pr.number}`));
+  if (current?.state === "open") return;
   const issue = linkedIssue(pr);
   if (issue !== null) {
     await ctx.removeLabels(issue, ["pending"]);
