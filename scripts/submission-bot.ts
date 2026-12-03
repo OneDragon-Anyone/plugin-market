@@ -16,14 +16,22 @@ import {
   GitHubError
 } from "./lib/github";
 import { formatSize } from "./lib/format";
-import { readPolicy, ID_PATTERN, MAX_TAGS, TAG_PATTERN, TAG_RULE_HINT, formatEntry } from "./lib/market";
+import { readPolicy, formatEntry } from "./lib/market";
 import { pluginsDir } from "./lib/paths";
 import { errorMessage, run, withTempDir } from "./lib/runtime";
 import { StepSummary } from "./lib/summary";
 import { checkLatestRelease } from "./lib/validator";
 import { loadClientPackages } from "./scan/client_packages";
 import { describeScan, findingLines, scanZip, type ScanCheck, type ScanReport } from "./scan/client";
-import { type MarketPolicy, type MarketSourceEntry } from "@/lib/types";
+import {
+  ID_PATTERN,
+  SUBMISSION_HEADINGS,
+  NO_RESPONSE,
+  normalizeTags,
+  tagProblem,
+  type MarketPolicy,
+  type MarketSourceEntry
+} from "@/lib/types";
 import { resolveClient } from "@/lib/config";
 import { existsSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
@@ -264,23 +272,25 @@ export interface SubmissionCheck {
 
 export type ReadyCheck = Required<Pick<SubmissionCheck, "entry" | "preview">> & SubmissionCheck;
 
+/** 仓库地址不绑标题：全文找第一条 GitHub 链接，手写正文里没有 `### 仓库地址` 也能认 */
 function parseRepoUrl(body: string): { owner: string; name: string } | null {
   const match = /https?:\/\/github\.com\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?(?=[/#?\s)>\]]|$)/.exec(body);
   return match ? { owner: match[1], name: match[2] } : null;
 }
 
+/** 正文里标签那一节：`tags:` 行与 `### 标签` / `### Tags` 标题都认，标题字面与站点共用 */
+const TAGS_SECTION = new RegExp(
+  `(?:^|\\n)[^\\S\\n]*(?:tags[^\\S\\n]*[:：]|###\\s*(?:${SUBMISSION_HEADINGS.tags}|Tags)\\s*\\n+[^\\S\\n]*)([^\\n]*)`,
+  "i"
+);
+
 function parseTags(body: string): string[] {
-  // [^\S\n] 匹配除换行外的空白，避免 “tags:” 行为空时捕获到下一节标题
-  const match = /(?:^|\n)[^\S\n]*(?:tags[^\S\n]*[:：]|###\s*(?:标签|Tags)\s*\n+[^\S\n]*)([^\n]*)/i.exec(body);
-  if (!match || match[1].trim() === "_No response_") return [];
-  return [
-    ...new Set(
-      match[1]
-        .split(/[,，、\s]+/)
-        .map((tag) => tag.trim().toLowerCase())
-        .filter(Boolean)
-    )
-  ];
+  const match = TAGS_SECTION.exec(body);
+  if (!match) return [];
+  // 标题下留空时前面的 \n+ 会连空行一起吃掉，把下一节的标题读成标签内容，这里按没填处理
+  const value = match[1].trim();
+  if (!value || value === NO_RESPONSE || value.startsWith("#")) return [];
+  return normalizeTags(value);
 }
 
 function jsonEqual(a: unknown, b: unknown): boolean {
@@ -472,9 +482,8 @@ export async function checkSubmission(
   }
 
   const tags = parseTags(body);
-  if (tags.length > MAX_TAGS || tags.some((tag) => !TAG_PATTERN.test(tag))) {
-    errors.push(`标签最多 ${MAX_TAGS} 个，${TAG_RULE_HINT}：${tags.join(", ")}`);
-  }
+  const tagIssue = tagProblem(tags);
+  if (tagIssue) errors.push(`${tagIssue}：${tags.join(", ")}`);
 
   const manifest = await findPackageManifest(repo, errors, notes);
   if (!manifest) return { errors, notes };

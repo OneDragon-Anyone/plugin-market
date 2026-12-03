@@ -17,7 +17,7 @@ import {
 } from "@fluentui/react-icons";
 import { issueUrl } from "@/lib/site";
 import { withBase } from "@/lib/utils";
-import { ID_PATTERN, TAG_PATTERN, MAX_TAGS, TAG_RULE_HINT } from "@/lib/types";
+import { ID_PATTERN, SUBMISSION_HEADINGS, NO_RESPONSE, normalizeTags, tagProblem } from "@/lib/types";
 import { riskLabels } from "@/lib/risk";
 
 const REPO_PATTERN = /^https:\/\/github\.com\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/;
@@ -52,24 +52,9 @@ export const SubmissionForm: React.FC = () => {
   const [manifest, setManifest] = useState<ManifestPreview | null>(null);
   const [release, setRelease] = useState<ReleasePreview | null>(null);
 
-  const parsedTags = useMemo(
-    () => [
-      ...new Set(
-        tags
-          .split(/[,，、\s]+/)
-          .map((t) => t.trim().toLowerCase())
-          .filter(Boolean)
-      )
-    ],
-    [tags]
-  );
+  const parsedTags = useMemo(() => normalizeTags(tags), [tags]);
 
-  const tagError = useMemo(() => {
-    if (parsedTags.length > MAX_TAGS) return `标签最多 ${MAX_TAGS} 个`;
-    return parsedTags.some((t) => !TAG_PATTERN.test(t))
-      ? `标签${TAG_RULE_HINT}`
-      : "";
-  }, [parsedTags]);
+  const tagError = useMemo(() => tagProblem(parsedTags) ?? "", [parsedTags]);
 
   const allConfirmed =
     confirms.maintained && confirms.released && confirms.responsibility;
@@ -241,7 +226,18 @@ export const SubmissionForm: React.FC = () => {
   function handleSubmit() {
     if (!manifest) return;
     const title = `[submission] ${manifest.name}`;
-    const body = `### 仓库地址\n${repoUrl.trim()}\n\n### 补充标签\n${parsedTags.join(", ") || "无"}\n\n### 验证信息\n- ID: \`${manifest.id}\`\n- 版本: \`${manifest.version}\` (${manifest.versionCode})\n- 风险: ${manifest.risk.join(", ") || "无"}`;
+    const body = [
+      `### ${SUBMISSION_HEADINGS.repo}`,
+      repoUrl.trim(),
+      "",
+      `### ${SUBMISSION_HEADINGS.tags}`,
+      parsedTags.join(", ") || NO_RESPONSE,
+      "",
+      `### ${SUBMISSION_HEADINGS.verify}`,
+      `- ID: \`${manifest.id}\``,
+      `- 版本: \`${manifest.version}\` (${manifest.versionCode})`,
+      `- 风险: ${manifest.risk.join(", ") || "无"}`
+    ].join("\n");
     window.open(issueUrl(title, body), "_blank");
   }
 
