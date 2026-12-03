@@ -10,6 +10,7 @@ import {
   closeIssue as closeIssueRequest,
   commentIssue,
   ensureLabels as ensureRepoLabels,
+  graphql,
   withRunLog,
   type GhRepo,
   GitHubError
@@ -105,6 +106,8 @@ async function handleSubmission(
               : "")
         ].join("\n")
       );
+      // 已经开出去的 PR 还挂着上一次的结果，转成草稿，别被当成本次结论合并
+      await draftStalePullRequest(ctx, issue, check);
       return;
     }
     await ctx.removeLabels(issue.number, ["rejected", "needs-review"]);
@@ -253,7 +256,11 @@ interface Issue {
 
 interface PullRequest {
   number: number;
+  /** GraphQL 的 node id，切草稿只有 GraphQL 能做 */
+  node_id: string;
   merged: boolean;
+  /** 草稿状态的 PR 不显示合并按钮 */
+  draft?: boolean;
   body: string | null;
   /** 合并后在 base 分支上产生的那次提交，rebase 合并可能没有 */
   merge_commit_sha?: string | null;
@@ -271,6 +278,8 @@ interface SubmissionCheck {
   errors: string[];
   notes: string[];
   entry?: MarketSourceEntry;
+  /** 已经解出来的插件 ID：失败时也带上，用来找这条提交名下的 PR */
+  id?: string;
   preview?: string;
   /** 收录前那次安全扫描的结论；没跑起来是 null，跟着 notes 一起交给维护者 */
   scan?: ScanReport | null;
@@ -509,7 +518,8 @@ async function checkSubmission(
 
   const release = await checkLatestRelease(repo.full_name, id, policy, workDir);
   errors.push(...release.errors);
-  if (errors.length > 0 || !release.release || !release.check || !release.zipPath) return { errors, notes };
+  // 到这里 ID 已经解出来了，失败也要带出去：这一轮没过，上一次开出去的 PR 还得有人提醒
+  if (errors.length > 0 || !release.release || !release.check || !release.zipPath) return { errors, notes, id };
 
   // 扫描结论只进评论，不进 errors：它说明这个包有什么问题，收录与否仍由自动校验和维护者决定
   const scan = await scanSubmission(workDir, release.zipPath, notes, policy);
@@ -616,6 +626,8 @@ async function refreshPullRequest(
   const branch = branchOf(entry.id);
   const scanLines = scanSection(check.scan);
   const prior = await branchEntry(ctx, branch, entry);
+  // 上一次没过时这条 PR 被转成了草稿，这次过了就放回可审核
+  if (pr.draft) await setDraft(pr, false);
   if (prior.text === formatEntry(prior.entry)) {
     await ctx.comment(issue.number, `校验通过，PR #${pr.number} 的内容与本次提交一致，无需更新。`);
     return;
@@ -650,6 +662,33 @@ function branchOf(id: string): string {
 
 function entryPath(entry: MarketSourceEntry): string {
   return `market/plugins/${entry.id}.json`;
+}
+
+/** PR 正文里的 `Closes #N`，用来认定这条 PR 是替哪条 issue 开的；认不出就是没关联 */
+function linkedIssue(pr: PullRequest): number | null {
+  const match = /Closes #(\d+)/.exec(pr.body ?? "");
+  return match ? Number(match[1]) : null;
+}
+
+/** 草稿状态的 PR 没有合并按钮，重跑过了再切回来 */
+async function setDraft(pr: PullRequest, draft: boolean): Promise<void> {
+  const mutation = draft
+    ? "mutation($id: ID!) { convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { isDraft } } }"
+    : "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } } }";
+  const { errors } = await graphql(mutation, { id: pr.node_id });
+  if (errors.length > 0) throw new Error(`PR #${pr.number} 切换草稿失败：${errors.join("；")}`);
+}
+
+/**
+ * 校验没过时把它那条还开着的 PR 转成草稿：它仍挂着上一次的结果，草稿状态挡掉合并按钮。
+ * 只认归本 issue 的那条：同一插件被别人提交时，不该动别人的 PR。
+ */
+async function draftStalePullRequest(ctx: BotContext, issue: Issue, check: SubmissionCheck): Promise<void> {
+  const id = check.entry?.id ?? check.id;
+  if (!id) return;
+  const pr = await openPullRequestOf(ctx, branchOf(id));
+  if (!pr || pr.draft || linkedIssue(pr) !== issue.number) return;
+  await setDraft(pr, true);
 }
 
 /** 同一条分支上只会有一条开着的 PR，就是这一条 */
