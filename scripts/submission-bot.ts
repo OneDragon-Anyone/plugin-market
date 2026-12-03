@@ -152,9 +152,8 @@ async function handleIssue(
 
 async function handleClosedPullRequest(ctx: BotContext, pr: PullRequest): Promise<void> {
   if (pr.head.repo?.full_name !== ctx.marketRepo || !pr.head.ref.startsWith("submission/")) return;
-  const issueMatch = /Closes #(\d+)/.exec(pr.body ?? "");
-  if (issueMatch) {
-    const issue = Number(issueMatch[1]);
+  const issue = linkedIssue(pr);
+  if (issue !== null) {
     await ctx.removeLabels(issue, ["pending"]);
     if (pr.merged) {
       await ctx.addLabels(issue, ["approved"]);
