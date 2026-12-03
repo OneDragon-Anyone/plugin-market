@@ -39,7 +39,7 @@ import { join } from "node:path";
 
 // ---- 入口：事件分发 ----
 
-export const MAINTAINER_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+const MAINTAINER_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 // 收尾由 PR 关闭触发，pull_request 与 pull_request_target 都认。
 // 前者是默认选择（2026-12-02 起公开仓默认禁止 pull_request_target 启动工作流），
 // 后者留给另配了 Actions 策略放行的数据仓。市场被多个数据仓调用，两种都得支持。
@@ -112,7 +112,7 @@ async function handleSubmission(
   });
 }
 
-export async function handleIssue(
+async function handleIssue(
   ctx: BotContext,
   issue: Issue,
   trigger: IssueTrigger,
@@ -147,7 +147,7 @@ export async function handleIssue(
   await handleSubmission(ctx, issue, policy, trigger === "reopened" ? "recheck" : trigger, byMaintainer);
 }
 
-export async function handleClosedPullRequest(ctx: BotContext, pr: PullRequest): Promise<void> {
+async function handleClosedPullRequest(ctx: BotContext, pr: PullRequest): Promise<void> {
   if (pr.head.repo?.full_name !== ctx.marketRepo || !pr.head.ref.startsWith("submission/")) return;
   const issueMatch = /Closes #(\d+)/.exec(pr.body ?? "");
   if (issueMatch) {
@@ -201,7 +201,7 @@ async function main(): Promise<void> {
 // ---- 运行契约与事件类型 ----
 
 /** 机器人这一轮的环境与 GitHub 写操作，仓库坐标只在这里绑一次 */
-export class BotContext {
+class BotContext {
   readonly marketRepo = (process.env.GITHUB_REPOSITORY ?? "").trim();
   readonly baseBranch = process.env.MARKET_BASE_BRANCH ?? "master";
   readonly siteUrl = process.env.MARKET_SITE_URL ?? "";
@@ -235,7 +235,7 @@ export class BotContext {
   }
 }
 
-export interface Issue {
+interface Issue {
   number: number;
   title: string;
   body: string | null;
@@ -245,7 +245,7 @@ export interface Issue {
   pull_request?: unknown;
 }
 
-export interface PullRequest {
+interface PullRequest {
   number: number;
   merged: boolean;
   body: string | null;
@@ -256,12 +256,12 @@ export interface PullRequest {
   head: { ref: string; repo: { full_name: string } | null };
 }
 
-export type IssueTrigger = "opened" | "edited" | "reopened" | "recheck";
-export type SubmissionTrigger = "opened" | "edited" | "recheck";
+type IssueTrigger = "opened" | "edited" | "reopened" | "recheck";
+type SubmissionTrigger = "opened" | "edited" | "recheck";
 
 // ---- 提交校验与开 PR ----
 
-export interface SubmissionCheck {
+interface SubmissionCheck {
   errors: string[];
   notes: string[];
   entry?: MarketSourceEntry;
@@ -270,7 +270,7 @@ export interface SubmissionCheck {
   scan?: ScanReport | null;
 }
 
-export type ReadyCheck = Required<Pick<SubmissionCheck, "entry" | "preview">> & SubmissionCheck;
+type ReadyCheck = Required<Pick<SubmissionCheck, "entry" | "preview">> & SubmissionCheck;
 
 /** 仓库地址不绑标题：全文找第一条 GitHub 链接，手写正文里没有 `### 仓库地址` 也能认 */
 function parseRepoUrl(body: string): { owner: string; name: string } | null {
@@ -453,7 +453,7 @@ async function writeStepSummary(issue: Issue, check: SubmissionCheck): Promise<v
  * 通过就返回待提交的条目、预览表格和扫描结论，不通过就把原因堆进 errors。发 PR、打标签那些是调用方的事。
  * 扫描结论不参与这个判定 —— 它只写进评论给维护者看，拦不拦由人决定。
  */
-export async function checkSubmission(
+async function checkSubmission(
   issue: Issue,
   policy: MarketPolicy,
   workDir: string
@@ -541,7 +541,7 @@ function base64(text: string): string {
 }
 
 /** 校验通过后才调用：写条目文件、开 PR、打标签，全程只碰 ctx 绑好的那个仓库 */
-export async function openPullRequest(ctx: BotContext, issue: Issue, check: ReadyCheck): Promise<void> {
+async function openPullRequest(ctx: BotContext, issue: Issue, check: ReadyCheck): Promise<void> {
   const entry = check.entry;
   const branch = `submission/${entry.id}`;
   const owner = ctx.marketRepo.split("/")[0];
@@ -676,7 +676,7 @@ async function waitForBuildRun(query: string, skipId?: string): Promise<BuildRun
   return null;
 }
 
-export async function triggerBuild(ctx: BotContext, issue: Issue): Promise<void> {
+async function triggerBuild(ctx: BotContext, issue: Issue): Promise<void> {
   const runs = `${buildApi(ctx)}/runs?event=workflow_dispatch&per_page=1`;
   // 派发前先记下当前最新的一轮，之后只认领 id 变了的，免得把上一次 /sync 当成这一轮
   const previous = await latestBuildRun(runs);

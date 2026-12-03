@@ -105,13 +105,13 @@ const darkOverrides: Partial<Theme> = {
 
 export type ThemeMode = "light" | "dark";
 
-export const win11LightTheme: Theme = {
+const win11LightTheme: Theme = {
   ...createLightTheme(windowsBrand),
   ...shared,
   ...lightOverrides
 };
 
-export const win11DarkTheme: Theme = {
+const win11DarkTheme: Theme = {
   ...createDarkTheme(windowsBrand),
   ...shared,
   ...darkOverrides
