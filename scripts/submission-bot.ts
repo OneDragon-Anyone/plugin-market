@@ -10,11 +10,11 @@ import {
   closeIssue as closeIssueRequest,
   commentIssue,
   ensureLabels as ensureRepoLabels,
-  runLink,
   withRunLog,
   type GhRepo,
   GitHubError
 } from "./lib/github";
+import { dispatchBuild, mergedBuildLink } from "./lib/build-run";
 import { formatSize } from "./lib/format";
 import { readPolicy, formatEntry } from "./lib/market";
 import { pluginsDir } from "./lib/paths";
@@ -156,7 +156,7 @@ async function handleClosedPullRequest(ctx: BotContext, pr: PullRequest): Promis
     if (pr.merged) {
       await ctx.addLabels(issue, ["approved"]);
       // 合并顺带推开的那次构建也要给到，和 /sync 一样两个链接都在
-      const build = await mergedBuildLink(ctx, pr);
+      const build = await mergedBuildLink(ctx.marketRepo, ctx.baseBranch, pr);
       await ctx.comment(
         issue,
         `PR #${pr.number} 已合并，插件已收录${build ? `：${build}` : ""}。站点与 API 会在几分钟后更新，之后发布新 Release 会自动同步。`
@@ -191,7 +191,7 @@ async function main(): Promise<void> {
     if (body === "/recheck" && issue.state === "open" && (byMaintainer || byAuthor)) {
       await handleIssue(ctx, issue, "recheck", byMaintainer);
     } else if (body === "/sync" && (byMaintainer || byAuthor)) {
-      await triggerBuild(ctx, issue);
+      await handleSync(ctx, issue);
     }
   } else if (CLOSED_PR_EVENTS.has(eventName ?? "") && event.action === "closed") {
     await handleClosedPullRequest(ctx, event.pull_request as PullRequest);
@@ -634,77 +634,10 @@ async function openPullRequest(ctx: BotContext, issue: Issue, check: ReadyCheck)
   );
 }
 
-// ---- 构建运行链接 ----
-
-/** 构建工作流：派发、查运行都从这里取，改名只改一处 */
-const BUILD_WORKFLOW = "build-market.yml";
-/** 运行是异步建出来的，轮询就按这个间隔 */
-const POLL_INTERVAL_MS = 2000;
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-interface BuildRun {
-  id: string;
-  /** 工作流自己的名字，运行一创建就带着，不用等 job */
-  name: string;
-  url: string;
-}
-
-/** 构建工作流的 API 前缀，派发和查运行都从这里长出来 */
-function buildApi(ctx: BotContext): string {
-  return `/repos/${ctx.marketRepo}/actions/workflows/${BUILD_WORKFLOW}`;
-}
-
-async function latestBuildRun(query: string): Promise<BuildRun | null> {
-  try {
-    const runs = await github<{ workflow_runs: { id: number; name: string; html_url: string }[] }>(query);
-    const latest = runs.workflow_runs[0];
-    return latest ? { id: String(latest.id), name: latest.name, url: latest.html_url } : null;
-  } catch {
-    // 查运行失败只是少一条链接，不影响主流程
-    return null;
-  }
-}
-
-/** 轮询到运行出现；skipId 用来跳过派发之前就在的那一轮 */
-async function waitForBuildRun(query: string, skipId?: string): Promise<BuildRun | null> {
-  for (let round = 0; round < 4; round++) {
-    if (round > 0) await sleep(POLL_INTERVAL_MS);
-    const run = await latestBuildRun(query);
-    if (run && run.id !== skipId) return run;
-  }
-  return null;
-}
-
-async function triggerBuild(ctx: BotContext, issue: Issue): Promise<void> {
-  const runs = `${buildApi(ctx)}/runs?event=workflow_dispatch&per_page=1`;
-  // 派发前先记下当前最新的一轮，之后只认领 id 变了的，免得把上一次 /sync 当成这一轮
-  const previous = await latestBuildRun(runs);
-  await github(`${buildApi(ctx)}/dispatches`, { method: "POST", body: { ref: ctx.baseBranch } });
-  const run = await waitForBuildRun(runs, previous?.id);
-  const link = run ? `：${runLink(run.name, run.url)}` : "";
-  await ctx.comment(issue.number, `已触发立即构建${link}。站点与 API 会在几分钟后更新。`);
-}
-
-/** 合并起的那次构建怎么找：认合并提交，认不到就按时间兜 */
-function mergedBuildQuery(ctx: BotContext, pr: PullRequest): string {
-  const runs = `${buildApi(ctx)}/runs`;
-  // 同一个提交上可能还有手动派发的构建，只认 push 的那次
-  if (pr.merge_commit_sha) return `${runs}?event=push&head_sha=${pr.merge_commit_sha}&per_page=1`;
-  // rebase 合并没有合并提交，退到这次合并之后起来的 push 构建；连时间都没有就宁可不带
-  if (!pr.merged_at) return "";
-  const created = encodeURIComponent(`>=${pr.merged_at}`);
-  return `${runs}?event=push&branch=${ctx.baseBranch}&created=${created}&per_page=1`;
-}
-
-/**
- * 合并会往 base 分支推一次，构建跟着起来，于是这里同样有两次运行。
- * 这次构建不是谁派发的，只能按合并提交去认领；认不到就不带，不让整条评论失败。
- */
-async function mergedBuildLink(ctx: BotContext, pr: PullRequest): Promise<string> {
-  const query = mergedBuildQuery(ctx, pr);
-  const run = query ? await waitForBuildRun(query) : null;
-  return run ? runLink(run.name, run.url) : "";
+/** `/sync`：派发一次立即构建，把这次运行的链接回到 issue */
+async function handleSync(ctx: BotContext, issue: Issue): Promise<void> {
+  const link = await dispatchBuild(ctx.marketRepo, ctx.baseBranch);
+  await ctx.comment(issue.number, `已触发立即构建${link ? `：${link}` : ""}。站点与 API 会在几分钟后更新。`);
 }
 
 // ---- 启动 ----
