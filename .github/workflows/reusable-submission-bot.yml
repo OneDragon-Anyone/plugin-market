@@ -41,7 +41,7 @@ jobs:
           echo "url=${url}" >> "$GITHUB_OUTPUT"
           echo "base=${base}" >> "$GITHUB_OUTPUT"
 
-      # 始终检出数据仓默认分支；pull_request_target 下也不运行 PR 中的代码
+      # 检出的 ref 写死成数据仓默认分支，PR 里的代码不会进工作区
       - name: Checkout data repository
         uses: actions/checkout@v6
         with:

@@ -32,6 +32,10 @@ import { join } from "node:path";
 // ---- 入口：事件分发 ----
 
 export const MAINTAINER_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+// 收尾由 PR 关闭触发，pull_request 与 pull_request_target 都认。
+// 前者是默认选择（2026-12-02 起公开仓默认禁止 pull_request_target 启动工作流），
+// 后者留给另配了 Actions 策略放行的数据仓。市场被多个数据仓调用，两种都得支持。
+const CLOSED_PR_EVENTS = new Set(["pull_request", "pull_request_target"]);
 const PREFIX = /^\s*\[(submission|transfer|report|appeal)\]/i;
 
 async function overRateLimit(ctx: BotContext, login: string, policy: MarketPolicy): Promise<boolean> {
@@ -181,7 +185,7 @@ async function main(): Promise<void> {
     } else if (body === "/sync" && (byMaintainer || byAuthor)) {
       await triggerBuild(ctx, issue);
     }
-  } else if (eventName === "pull_request_target" && event.action === "closed") {
+  } else if (CLOSED_PR_EVENTS.has(eventName ?? "") && event.action === "closed") {
     await handleClosedPullRequest(ctx, event.pull_request as PullRequest);
   }
 }
