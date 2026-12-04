@@ -22,7 +22,7 @@ interface BuildRun {
 }
 
 /** 认领合并后那次构建要用到的两项，结构上兼容 PR 对象 */
-export interface MergedBuildRef {
+interface MergedBuildRef {
   /** 合并产生的那次提交，rebase 合并可能没有 */
   merge_commit_sha?: string | null;
   /** 合并时刻，没有合并提交时按它兜 */

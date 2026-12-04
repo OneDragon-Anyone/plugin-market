@@ -76,7 +76,7 @@ export interface PluginWarning {
   version?: string;
 }
 
-export interface PluginAuthor {
+interface PluginAuthor {
   name: string;
   url: string;
 }
@@ -104,7 +104,7 @@ export interface PluginCompatibility {
   python: string;
 }
 
-export interface PluginCapabilities {
+interface PluginCapabilities {
   hasAppSetting: boolean;
   defaultGroup: boolean;
   needNotify: boolean;
@@ -182,7 +182,7 @@ export interface MarketSourceEntry {
 }
 
 /** 索引与封面的镜像目标 */
-export interface MarketIndexMirror {
+interface MarketIndexMirror {
   /** 同步到的仓库 格式 组织名称/仓库名称 */
   repo?: string;
   /** 提交到的分支 默认 main */
@@ -194,7 +194,7 @@ export interface MarketIndexMirror {
  *
  * 未配置时索引只发布在 GitHub Pages；插件包始终由作者仓库分发，不经过市场。
  */
-export interface MarketMirrorPolicy {
+interface MarketMirrorPolicy {
   /** 镜像开关：写 false 时整段跳过，不配置视为开启 */
   enabled?: boolean;
   /** CNB OpenAPI 地址 默认 https://api.cnb.cool */
