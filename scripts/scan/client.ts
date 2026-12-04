@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { lastJsonLine, runPython } from "../lib/python";
 const scannerPath = resolve(dirname(fileURLToPath(import.meta.url)), "scan_plugin.py");
 
-export interface ScanFinding {
+interface ScanFinding {
   code: string;
   severity: "block" | "review";
   /** 类别名由 Python 侧定义，TS 只做展示；新增类别不必同步改这里 */
@@ -28,7 +28,7 @@ export interface ScanReport {
 
 export type ScanCheck = "static" | "dependency" | "malware";
 
-export interface ScanOptions {
+interface ScanOptions {
   /** 只跑这几类，不给就三类都跑 */
   checks?: ScanCheck[];
   /** 客户端环境里已经装好的 import 名，不当作第三方依赖 */

@@ -48,7 +48,7 @@ export function pageTitle(page: string): string {
   return `${page} · ${brandSuffix()}`;
 }
 
-export type IssueTemplate = "1-submission.yml" | "2-transfer.yml" | "3-report.yml" | "4-appeal.yml";
+type IssueTemplate = "1-submission.yml" | "2-transfer.yml" | "3-report.yml" | "4-appeal.yml";
 
 /** GitHub Issue 表单支持用字段 id 作为查询参数预填。 */
 export function issueFormUrl(template: IssueTemplate, fields: Record<string, string> = {}): string {
