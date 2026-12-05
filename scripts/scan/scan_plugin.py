@@ -25,7 +25,7 @@ import package_scan
 import static_scan
 from common import (
     BLOCK,
-    MAX_FINDINGS,
+    MAX_PLACES,
     MAX_SCAN_BYTES,
     REVIEW,
     SCANNER,
@@ -48,12 +48,9 @@ def scan_zip(
     findings: list[dict[str, Any]] = []
     scanned = 0
     python_files = 0
-    truncated = False
-
     with zipfile.ZipFile(zip_path) as archive:
-        # 所有顶层目录都是包自身的模块根，全部收集下去排除。早先只从 set 里取一个，
-        # 顺序随进程哈希种子变：多顶层目录的包会把自己的 import 误判成第三方，
-        # 结论还会按 sha256 缓存下来，首次在哪个进程扫就固定成哪个结论。
+        # 所有顶层目录都是包自身的模块根，全部收集下去排除；只取一个会让多顶层目录的
+        # 包把自己的 import 误判成第三方，而结论按 sha256 缓存后首次扫描就固定下来。
         package_roots: set[str] = set()
         for info in archive.infolist():
             if not safe_name(info.filename):
@@ -102,24 +99,40 @@ def scan_zip(
                 if "malware" in checks:
                     findings.extend(malware_scan.scan_text(name, data))
 
-            if len(findings) >= MAX_FINDINGS:
-                truncated = True
-                break
-
-    unique: dict[tuple[str, str, int], dict[str, Any]] = {}
+    # 同一规则同一文案只出一条，记总处数与示例位置，报告不随命中数膨胀
+    grouped: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    seen: set[tuple[str, str, int]] = set()
     for item in findings:
-        unique.setdefault((item["code"], item["file"], item["line"]), item)
-    findings = list(unique.values())[:MAX_FINDINGS]
-    if truncated:
-        findings.append(finding("SCAN_TRUNCATED", REVIEW, SCANNER, "", 0, f"命中项超过 {MAX_FINDINGS} 条已截断，先处理列出的项再发版"))
+        place_key = (item["code"], item["file"], item["line"])
+        if place_key in seen:
+            continue
+        seen.add(place_key)
+        key = (item["category"], item["code"], item["severity"], item["detail"])
+        group = grouped.get(key)
+        place = f"{item['file']}:{item['line']}" if item["line"] else item["file"]
+        if group is None:
+            grouped[key] = {
+                "code": item["code"],
+                "severity": item["severity"],
+                "category": item["category"],
+                "detail": item["detail"],
+                "count": 1,
+                "places": [place],
+            }
+        else:
+            group["count"] += 1
+            if len(group["places"]) < MAX_PLACES:
+                group["places"].append(place)
+
+    findings = list(grouped.values())
 
     return {
         "scannedFiles": scanned,
         "pythonFiles": python_files,
         "findings": findings,
         "summary": {
-            "block": sum(1 for item in findings if item["severity"] == BLOCK),
-            "review": sum(1 for item in findings if item["severity"] == REVIEW),
+            "block": sum(item["count"] for item in findings if item["severity"] == BLOCK),
+            "review": sum(item["count"] for item in findings if item["severity"] == REVIEW),
         },
     }
 

@@ -452,7 +452,9 @@ async function writeStepSummary(issue: Issue, check: SubmissionCheck): Promise<v
   } else {
     const counts = SCAN_CATEGORIES.map(([category, label]) => {
       const count = (severity: "block" | "review") =>
-        scan.findings.filter((item) => item.category === category && item.severity === severity).length;
+        scan.findings
+          .filter((item) => item.category === category && item.severity === severity)
+          .reduce((total, item) => total + item.count, 0);
       const parts = [
         count("block") > 0 ? `${count("block")} to fix` : "",
         count("review") > 0 ? `${count("review")} to review` : ""

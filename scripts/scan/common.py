@@ -14,7 +14,8 @@ from pathlib import PurePosixPath
 from typing import Any
 
 MAX_SCAN_BYTES = 8 * 1024 * 1024
-MAX_FINDINGS = 60
+# 归类后每条规则在报告里留几个示例位置，评论展示也按这个数截断
+MAX_PLACES = 5
 
 BLOCK = "block"
 REVIEW = "review"
