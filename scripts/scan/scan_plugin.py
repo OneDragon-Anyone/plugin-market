@@ -71,6 +71,9 @@ def scan_zip(
             except (RuntimeError, zipfile.BadZipFile, OSError) as exc:
                 findings.append(finding("UNREADABLE_ENTRY", BLOCK, SCANNER, name, 0, f"条目无法解压（{exc}），重新打包后发版"))
                 continue
+            if info.file_size > MAX_SCAN_BYTES:
+                limit_mb = MAX_SCAN_BYTES // (1024 * 1024)
+                findings.append(finding("OVERSIZED_ENTRY", REVIEW, SCANNER, name, 0, f"条目解压后超过 {limit_mb}MB，只扫了前 {limit_mb}MB；确认剩余是资源数据，或拆分文件后重新发版"))
 
             if "malware" in checks:
                 findings.extend(malware_scan.scan_executable(name, data))
