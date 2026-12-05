@@ -412,17 +412,18 @@ async function scanSubmission(
   }
 }
 
-/** 扫描结论分两段列：确定的问题要改，其余的合并前确认一下 */
-function scanSection(scan: ScanReport | null | undefined, budget = Number.POSITIVE_INFINITY): string[] {
-  if (!scan) return [];
-  const blocks = findingLines(scan, "block");
-  const reviews = findingLines(scan, "review");
-  if (blocks.length + reviews.length === 0) return [];
-  const coverage = `扫描覆盖：${describeScan(scan)}。`;
-  const total = blocks.length + reviews.length;
+/** GitHub 正文上限，留一段余量给平台计数差异 */
+const BODY_LIMIT = 65536;
+const BODY_HEADROOM = 512;
 
-  // 超预算时整组丢，先丢「需要确认」再丢「必须处理」，保证要改的先露出来。
-  // 丢多少组只影响展示：报告里的处数与 job summary 仍按完整结果算。
+/** 固定段落占掉多少后扫描明细还能用多少字符；run log 链接也算正文 */
+function scanBudget(fixedLength: number): number {
+  return Math.max(0, BODY_LIMIT - BODY_HEADROOM - fixedLength - withRunLog("").length);
+}
+
+/** 超预算时整组丢，先丢「需要确认」再丢「必须处理」；处数与摘要仍按完整结果算 */
+function fitScanLines(blocks: string[], reviews: string[], coverage: string, budget: number): string[] {
+  const total = blocks.length + reviews.length;
   const build = (keptBlocks: number, keptReviews: number): string[] => {
     const out: string[] = [];
     if (keptBlocks > 0) out.push("**扫描：必须处理**", "", ...blocks.slice(0, keptBlocks).map((line) => `- ${line}`), "");
@@ -446,6 +447,15 @@ function scanSection(scan: ScanReport | null | undefined, budget = Number.POSITI
     lines = build(keptBlocks, keptReviews);
   }
   return lines.join("\n").length <= budget ? lines : [];
+}
+
+/** 扫描结论分两段列：确定的问题要改，其余的合并前确认一下 */
+function scanSection(scan: ScanReport | null | undefined, budget = Number.POSITIVE_INFINITY): string[] {
+  if (!scan) return [];
+  const blocks = findingLines(scan, "block");
+  const reviews = findingLines(scan, "review");
+  if (blocks.length + reviews.length === 0) return [];
+  return fitScanLines(blocks, reviews, `扫描覆盖：${describeScan(scan)}。`, budget);
 }
 
 /** 扫描类别在摘要里的名字，与 Python 侧的 category 对应 */
@@ -600,8 +610,6 @@ async function openPullRequest(ctx: BotContext, issue: Issue, check: ReadyCheck)
 async function createPullRequest(ctx: BotContext, issue: Issue, check: ReadyCheck): Promise<void> {
   const entry = check.entry;
   const branch = branchOf(entry.id);
-  // 扫描结论跟着收录结论一起说，不另开 issue；命中了也不拦 PR
-  const scanLines = scanSection(check.scan);
   await ensureBranch(ctx, branch);
 
   const message = [
@@ -629,13 +637,10 @@ async function createPullRequest(ctx: BotContext, issue: Issue, check: ReadyChec
   await markValidated(ctx, second.commit.sha);
   await ctx.addLabels(pr.number, ["submission"]);
   await ctx.addLabels(issue.number, ["pending"]);
-  await ctx.comment(
-    issue.number,
-    [
-      `校验通过，已创建 PR #${pr.number}，等待维护者审核。合并后插件会在几分钟内出现在网站上。`,
-      ...(scanLines.length > 0 ? ["", ...scanLines] : [])
-    ].join("\n")
-  );
+  // 扫描结论跟着收录结论一起说，不另开 issue；命中了也不拦 PR
+  const commentIntro = `校验通过，已创建 PR #${pr.number}，等待维护者审核。合并后插件会在几分钟内出现在网站上。`;
+  const scanLines = scanSection(check.scan, scanBudget(commentIntro.length + 2));
+  await ctx.comment(issue.number, [commentIntro, ...(scanLines.length > 0 ? ["", ...scanLines] : [])].join("\n"));
 }
 
 /**
@@ -653,7 +658,6 @@ async function refreshPullRequest(
     review: { ...check.entry.review, pr: pr.number }
   };
   const branch = branchOf(entry.id);
-  const scanLines = scanSection(check.scan);
   const prior = await branchEntry(ctx, branch, entry);
   // 上一次没过时这条 PR 被转成了草稿，这次过了就放回可审核
   if (pr.draft) await setDraft(pr, false);
@@ -674,15 +678,11 @@ async function refreshPullRequest(
   await markValidated(ctx, commit?.commit.sha ?? pr.head.sha);
   await ctx.addLabels(pr.number, ["submission"]);
   await ctx.addLabels(issue.number, ["pending"]);
-  await ctx.comment(
-    issue.number,
-    [
-      changed
-        ? `校验通过，PR #${pr.number} 内容已更新，等待维护者审核。`
-        : `校验通过，PR #${pr.number} 内容未变更，等待维护者审核。`,
-      ...(scanLines.length > 0 ? ["", ...scanLines] : [])
-    ].join("\n")
-  );
+  const commentIntro = changed
+    ? `校验通过，PR #${pr.number} 内容已更新，等待维护者审核。`
+    : `校验通过，PR #${pr.number} 内容未变更，等待维护者审核。`;
+  const scanLines = scanSection(check.scan, scanBudget(commentIntro.length + 2));
+  await ctx.comment(issue.number, [commentIntro, ...(scanLines.length > 0 ? ["", ...scanLines] : [])].join("\n"));
 }
 
 /** 一个插件一条分支，重跑时也落在这一条上 */
@@ -841,11 +841,9 @@ function pullRequestBody(issue: Issue, check: ReadyCheck): string {
     "",
     `Closes #${issue.number}`
   ];
-  // 65536 是 GitHub 的正文上限，留一段余量给计数差异；run log 链接也算在正文里，
-  // 先给它和固定段落留位置，剩下的额度才分给扫描明细。
+  // 先给固定段落和 run log 链接留位置，剩下的额度才分给扫描明细
   const fixed = head.join("\n").length + tail.join("\n").length + 2;
-  const budget = Math.max(0, 65536 - 512 - fixed - withRunLog("").length);
-  const scanLines = scanSection(check.scan, budget);
+  const scanLines = scanSection(check.scan, scanBudget(fixed));
   return [...head, ...(scanLines.length > 0 ? [scanLines.join("\n"), ""] : []), ...tail].join("\n");
 }
 
