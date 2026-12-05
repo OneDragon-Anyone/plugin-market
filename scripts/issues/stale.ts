@@ -3,7 +3,7 @@
  */
 
 import type { MarketSourceEntry } from "@/lib/types";
-import { openIssue } from "../lib/github";
+import { openIssue } from "../lib/github-issues";
 
 /** target 为空串表示这轮不发 issue */
 export async function openStaleIssue(entry: MarketSourceEntry, days: number, target: string): Promise<number | undefined> {

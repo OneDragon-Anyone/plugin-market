@@ -3,19 +3,16 @@
  * 运行契约、校验规则与事件分发都在这一个文件里。
  */
 
+import { github, orNull, type GhRepo, GitHubError } from "./lib/github-client";
+import { graphql } from "./lib/github-graphql";
 import {
-  github,
-  orNull,
   LABELS,
   closeIssue as closeIssueRequest,
   commentIssue,
   ensureLabels as ensureRepoLabels,
-  graphql,
   scanBudget,
-  withRunLog,
-  type GhRepo,
-  GitHubError
-} from "./lib/github";
+  withRunLog
+} from "./lib/github-issues";
 import { dispatchBuild, mergedBuildLink } from "./lib/build-run";
 import { formatSize } from "./lib/format";
 import { readPolicy, formatEntry } from "./lib/market";

@@ -13,7 +13,7 @@ import { notifyRevoked } from "./issues/revoked";
 import { notifyRejected, type RejectedNotice } from "./issues/rejected";
 import { carryOver, fallbackEntry, previousEntry } from "./lib/fallback";
 import { formatSize } from "./lib/format";
-import { type GhAsset, type GhRelease, type RepoSummary, GitHubError, assetDigest, assetKey, github } from "./lib/github";
+import { type GhAsset, type GhRelease, type RepoSummary, GitHubError, assetDigest, assetKey, github } from "./lib/github-client";
 import { renderSafeHtml } from "./lib/html";
 import { publishIndexMirror, readIndexTarget } from "./lib/index-mirror";
 import { sortPlugins, writeApi, writeJson } from "./lib/index-writer";

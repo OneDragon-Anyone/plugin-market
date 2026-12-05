@@ -6,7 +6,8 @@
  * 某个位置返回 null 说明那个仓库按名字查不到，再按 repoId 单独补一次。
  */
 
-import { type GhAsset, type GhRelease, type RepoSummary, GitHubError, github, graphql, orNull } from "./github";
+import { type GhAsset, type GhRelease, type RepoSummary, GitHubError, github, orNull } from "./github-client";
+import { graphql } from "./github-graphql";
 import { githubAssetUrl } from "./mirror";
 import { errorMessage } from "./runtime";
 

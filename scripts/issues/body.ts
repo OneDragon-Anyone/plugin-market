@@ -4,7 +4,7 @@
  */
 
 import type { MarketSourceEntry } from "@/lib/types";
-import type { RepoSummary } from "../lib/github";
+import type { RepoSummary } from "../lib/github-client";
 
 /** 一段可能没有的说明 空的连前面的空行一起省掉 开新条和补评论共用这一处 */
 export function paragraph(text: string): string[] {
