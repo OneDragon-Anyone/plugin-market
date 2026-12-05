@@ -385,7 +385,7 @@ async function findPackageManifest(
 }
 
 /**
- * 收录前对安装包做一次完整扫描，三类规则都跑。
+ * 收录前对安装包做一次完整扫描，各类规则都跑。
  * 客户端包清单取不到就只跳过依赖这一类——那时候所有自带包都会被当成第三方，
  * 报出来全是噪音；静态扫描和恶意特征扫描照查，不依赖那份清单。
  */
@@ -397,7 +397,7 @@ async function scanSubmission(
 ): Promise<ScanReport | null> {
   const client = resolveClient(policy.client);
   const scanned = client ? await loadClientPackages(client, workDir, () => {}) : { modules: [], fromLock: false };
-  const checks: ScanCheck[] = ["static", "malware"];
+  const checks: ScanCheck[] = ["static", "package", "malware"];
   if (scanned.fromLock) checks.unshift("dependency");
   else if (!client) notes.push("数据仓没给客户端配依赖锁文件，这次没查第三方依赖，其余检查照做了。");
   else notes.push("客户端自带包清单没取到，这次没查第三方依赖，其余检查照做了。");
@@ -425,15 +425,16 @@ function scanSection(scan: ScanReport | null | undefined): string[] {
   ];
 }
 
-/** 三类扫描在摘要里的名字，与 Python 侧的 category 对应 */
+/** 扫描类别在摘要里的名字，与 Python 侧的 category 对应 */
 const SCAN_CATEGORIES: [string, string][] = [
   ["static", "static calls"],
   ["dependency", "third-party deps"],
+  ["package", "package contents"],
   ["virus", "malware"]
 ];
 
 /**
- * 运行摘要：校验结论和三类扫描各命中多少，写进 Actions 的 Summary。
+ * 运行摘要：校验结论和各类扫描各命中多少，写进 Actions 的 Summary。
  * issue 评论只在有命中时才提扫描，这条用来回答「到底扫过没有、扫出什么」
  */
 async function writeStepSummary(issue: Issue, check: SubmissionCheck): Promise<void> {

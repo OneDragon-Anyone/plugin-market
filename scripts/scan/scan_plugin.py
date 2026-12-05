@@ -1,11 +1,12 @@
 """扫描入口：解开 ZIP，按类别调用各扫描模块，汇总成一份 JSON 报告。
 
 由 scan/client.ts 以子进程调用，stdout 最后一行是报告 JSON，退出码固定 0。
-收录时扫一次，静态扫描、依赖扫描、恶意特征扫描三类都跑，用 --checks 选类别。
+收录时扫一次，各类扫描都跑，用 --checks 选类别。
 
 各类别分文件维护，规则数据也放在各自的模块里：
 - static_scan.py      Python 源码 AST：动态执行、命令执行、凭据访问、混淆
 - dependency_scan.py  依赖：依赖清单、捆绑目录、未申报的第三方 import
+- package_scan.py     包内容：随包脚本、编译缓存
 - malware_scan.py     恶意特征：可执行体、二进制头、命令特征串、高熵内容
 新增一类时按同样形式加一个模块，在下面的 scan_zip 里加一行调用；删掉一类反过来即可。
 """
@@ -20,6 +21,7 @@ from typing import Any
 
 import dependency_scan
 import malware_scan
+import package_scan
 import static_scan
 from common import (
     BLOCK,
@@ -42,7 +44,7 @@ def scan_zip(
 ) -> dict[str, Any]:
     plugin_roots = plugin_roots or set()
     client_roots = client_roots or set()
-    checks = checks or {"static", "dependency", "malware"}
+    checks = checks or {"static", "dependency", "package", "malware"}
     findings: list[dict[str, Any]] = []
     scanned = 0
     python_files = 0
@@ -78,6 +80,8 @@ def scan_zip(
                 findings.extend(malware_scan.scan_signatures(name, data))
             if "dependency" in checks:
                 findings.extend(dependency_scan.scan_package_files(name))
+            if "package" in checks:
+                findings.extend(package_scan.scan_package_files(name))
             suffix = PurePosixPath(name).suffix.lower()
             if suffix == ".py":
                 python_files += 1
@@ -138,7 +142,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--checks",
-        default="static,dependency,malware",
+        default="static,dependency,package,malware",
         help="Comma separated scan categories to run; default is all of them",
     )
     args = parser.parse_args()

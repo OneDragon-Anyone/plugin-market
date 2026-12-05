@@ -22,6 +22,8 @@ REVIEW = "review"
 # 报告里的 category 取值；TS 侧按字符串读取，新增类别不必同步改类型
 STATIC = "static"
 DEPENDENCY = "dependency"
+# 包内容问题：打包产物混入等，不是依赖违规
+PACKAGE = "package"
 # 恶意特征扫描的类别，TS 侧按这个值挑出发 issue 的命中项
 VIRUS = "virus"
 # 扫描器自身的问题（读不到条目、命中过多被截断）不算任何一类规则命中

@@ -26,10 +26,10 @@ export interface ScanReport {
   summary: { block: number; review: number };
 }
 
-export type ScanCheck = "static" | "dependency" | "malware";
+export type ScanCheck = "static" | "dependency" | "package" | "malware";
 
 interface ScanOptions {
-  /** 只跑这几类，不给就三类都跑 */
+  /** 只跑这几类，不给就全跑 */
   checks?: ScanCheck[];
   /** 客户端环境里已经装好的 import 名，不当作第三方依赖 */
   clientPackages?: string[];
