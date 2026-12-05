@@ -413,16 +413,39 @@ async function scanSubmission(
 }
 
 /** 扫描结论分两段列：确定的问题要改，其余的合并前确认一下 */
-function scanSection(scan: ScanReport | null | undefined): string[] {
+function scanSection(scan: ScanReport | null | undefined, budget = Number.POSITIVE_INFINITY): string[] {
   if (!scan) return [];
   const blocks = findingLines(scan, "block");
   const reviews = findingLines(scan, "review");
   if (blocks.length + reviews.length === 0) return [];
-  return [
-    ...(blocks.length > 0 ? ["**扫描：必须处理**", "", ...blocks.map((line) => `- ${line}`), ""] : []),
-    ...(reviews.length > 0 ? ["**扫描：需要确认**", "", ...reviews.map((line) => `- ${line}`), ""] : []),
-    `扫描覆盖：${describeScan(scan)}。`
-  ];
+  const coverage = `扫描覆盖：${describeScan(scan)}。`;
+  const total = blocks.length + reviews.length;
+
+  // 超预算时整组丢，先丢「需要确认」再丢「必须处理」，保证要改的先露出来。
+  // 丢多少组只影响展示：报告里的处数与 job summary 仍按完整结果算。
+  const build = (keptBlocks: number, keptReviews: number): string[] => {
+    const out: string[] = [];
+    if (keptBlocks > 0) out.push("**扫描：必须处理**", "", ...blocks.slice(0, keptBlocks).map((line) => `- ${line}`), "");
+    if (keptReviews > 0) out.push("**扫描：需要确认**", "", ...reviews.slice(0, keptReviews).map((line) => `- ${line}`), "");
+    const dropped = total - keptBlocks - keptReviews;
+    if (dropped > 0) {
+      const note = `- 另有 ${dropped} 组未列出，完整计数见 job summary`;
+      if (out.length > 0) out.splice(out.length - 1, 0, note);
+      else out.push(blocks.length > 0 ? "**扫描：必须处理**" : "**扫描：需要确认**", "", note, "");
+    }
+    out.push(coverage);
+    return out;
+  };
+
+  let keptBlocks = blocks.length;
+  let keptReviews = reviews.length;
+  let lines = build(keptBlocks, keptReviews);
+  while (lines.join("\n").length > budget && keptBlocks + keptReviews > 0) {
+    if (keptReviews > 0) keptReviews--;
+    else keptBlocks--;
+    lines = build(keptBlocks, keptReviews);
+  }
+  return lines.join("\n").length <= budget ? lines : [];
 }
 
 /** 扫描类别在摘要里的名字，与 Python 侧的 category 对应 */
@@ -801,14 +824,14 @@ async function markValidated(ctx: BotContext, sha: string): Promise<void> {
 
 /** PR 描述由这次的校验结果重新拼一遍，新建与更新共用 */
 function pullRequestBody(issue: Issue, check: ReadyCheck): string {
-  const scanLines = scanSection(check.scan);
-  return [
+  const head = [
     `由提交机器人根据 #${issue.number} 生成，自动校验已通过，等待维护者审核。`,
     "",
     check.preview,
     "",
-    ...(check.notes.length > 0 ? ["**需要人工确认**", "", ...check.notes.map((note) => `- ${note}`), ""] : []),
-    ...(scanLines.length > 0 ? [scanLines.join("\n"), ""] : []),
+    ...(check.notes.length > 0 ? ["**需要人工确认**", "", ...check.notes.map((note) => `- ${note}`), ""] : [])
+  ];
+  const tail = [
     "**审核清单**",
     "",
     "- [ ] README 说明清楚功能和使用方式",
@@ -817,7 +840,13 @@ function pullRequestBody(issue: Issue, check: ReadyCheck): string {
     "- [ ] 标签合适",
     "",
     `Closes #${issue.number}`
-  ].join("\n");
+  ];
+  // 65536 是 GitHub 的正文上限，留一段余量给计数差异；run log 链接也算在正文里，
+  // 先给它和固定段落留位置，剩下的额度才分给扫描明细。
+  const fixed = head.join("\n").length + tail.join("\n").length + 2;
+  const budget = Math.max(0, 65536 - 512 - fixed - withRunLog("").length);
+  const scanLines = scanSection(check.scan, budget);
+  return [...head, ...(scanLines.length > 0 ? [scanLines.join("\n"), ""] : []), ...tail].join("\n");
 }
 
 // ---- 启动 ----
