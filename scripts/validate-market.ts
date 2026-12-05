@@ -4,7 +4,7 @@
  * 有一样不成立就让 market/validate 检查标红，挡住这次合并。
  */
 
-import { type GhRepo, github, orNull } from "./lib/github";
+import { type GhRepo, github, orNull } from "./lib/github-client";
 import { checkEntries, readEntryFiles, readPolicy } from "./lib/market";
 import { run, withTempDir } from "./lib/runtime";
 import { StepSummary } from "./lib/summary";

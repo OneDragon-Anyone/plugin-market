@@ -3,18 +3,16 @@
  * 运行契约、校验规则与事件分发都在这一个文件里。
  */
 
+import { github, orNull, type GhRepo, GitHubError } from "./lib/github-client";
+import { graphql } from "./lib/github-graphql";
 import {
-  github,
-  orNull,
   LABELS,
   closeIssue as closeIssueRequest,
   commentIssue,
   ensureLabels as ensureRepoLabels,
-  graphql,
-  withRunLog,
-  type GhRepo,
-  GitHubError
-} from "./lib/github";
+  scanBudget,
+  withRunLog
+} from "./lib/github-issues";
 import { dispatchBuild, mergedBuildLink } from "./lib/build-run";
 import { formatSize } from "./lib/format";
 import { readPolicy, formatEntry } from "./lib/market";
@@ -385,7 +383,7 @@ async function findPackageManifest(
 }
 
 /**
- * 收录前对安装包做一次完整扫描，三类规则都跑。
+ * 收录前对安装包做一次完整扫描，各类规则都跑。
  * 客户端包清单取不到就只跳过依赖这一类——那时候所有自带包都会被当成第三方，
  * 报出来全是噪音；静态扫描和恶意特征扫描照查，不依赖那份清单。
  */
@@ -397,7 +395,7 @@ async function scanSubmission(
 ): Promise<ScanReport | null> {
   const client = resolveClient(policy.client);
   const scanned = client ? await loadClientPackages(client, workDir, () => {}) : { modules: [], fromLock: false };
-  const checks: ScanCheck[] = ["static", "malware"];
+  const checks: ScanCheck[] = ["static", "package", "malware"];
   if (scanned.fromLock) checks.unshift("dependency");
   else if (!client) notes.push("数据仓没给客户端配依赖锁文件，这次没查第三方依赖，其余检查照做了。");
   else notes.push("客户端自带包清单没取到，这次没查第三方依赖，其余检查照做了。");
@@ -412,28 +410,53 @@ async function scanSubmission(
   }
 }
 
+/** 超预算时整组丢，先丢「需要确认」再丢「必须处理」；处数与摘要仍按完整结果算 */
+function fitScanLines(blocks: string[], reviews: string[], coverage: string, budget: number): string[] {
+  const total = blocks.length + reviews.length;
+  const build = (keptBlocks: number, keptReviews: number): string[] => {
+    const out: string[] = [];
+    if (keptBlocks > 0) out.push("**扫描：必须处理**", "", ...blocks.slice(0, keptBlocks).map((line) => `- ${line}`), "");
+    if (keptReviews > 0) out.push("**扫描：需要确认**", "", ...reviews.slice(0, keptReviews).map((line) => `- ${line}`), "");
+    const dropped = total - keptBlocks - keptReviews;
+    if (dropped > 0) {
+      const note = `- 另有 ${dropped} 组未列出，完整计数见 job summary`;
+      if (out.length > 0) out.splice(out.length - 1, 0, note);
+      else out.push(blocks.length > 0 ? "**扫描：必须处理**" : "**扫描：需要确认**", "", note, "");
+    }
+    out.push(coverage);
+    return out;
+  };
+
+  let keptBlocks = blocks.length;
+  let keptReviews = reviews.length;
+  let lines = build(keptBlocks, keptReviews);
+  while (lines.join("\n").length > budget && keptBlocks + keptReviews > 0) {
+    if (keptReviews > 0) keptReviews--;
+    else keptBlocks--;
+    lines = build(keptBlocks, keptReviews);
+  }
+  return lines.join("\n").length <= budget ? lines : [];
+}
+
 /** 扫描结论分两段列：确定的问题要改，其余的合并前确认一下 */
-function scanSection(scan: ScanReport | null | undefined): string[] {
+function scanSection(scan: ScanReport | null | undefined, budget = Number.POSITIVE_INFINITY): string[] {
   if (!scan) return [];
   const blocks = findingLines(scan, "block");
   const reviews = findingLines(scan, "review");
   if (blocks.length + reviews.length === 0) return [];
-  return [
-    ...(blocks.length > 0 ? ["**扫描：必须处理**", "", ...blocks.map((line) => `- ${line}`), ""] : []),
-    ...(reviews.length > 0 ? ["**扫描：需要确认**", "", ...reviews.map((line) => `- ${line}`), ""] : []),
-    `扫描覆盖：${describeScan(scan)}。`
-  ];
+  return fitScanLines(blocks, reviews, `扫描覆盖：${describeScan(scan)}。`, budget);
 }
 
-/** 三类扫描在摘要里的名字，与 Python 侧的 category 对应 */
+/** 扫描类别在摘要里的名字，与 Python 侧的 category 对应 */
 const SCAN_CATEGORIES: [string, string][] = [
   ["static", "static calls"],
   ["dependency", "third-party deps"],
+  ["package", "package contents"],
   ["virus", "malware"]
 ];
 
 /**
- * 运行摘要：校验结论和三类扫描各命中多少，写进 Actions 的 Summary。
+ * 运行摘要：校验结论和各类扫描各命中多少，写进 Actions 的 Summary。
  * issue 评论只在有命中时才提扫描，这条用来回答「到底扫过没有、扫出什么」
  */
 async function writeStepSummary(issue: Issue, check: SubmissionCheck): Promise<void> {
@@ -451,7 +474,9 @@ async function writeStepSummary(issue: Issue, check: SubmissionCheck): Promise<v
   } else {
     const counts = SCAN_CATEGORIES.map(([category, label]) => {
       const count = (severity: "block" | "review") =>
-        scan.findings.filter((item) => item.category === category && item.severity === severity).length;
+        scan.findings
+          .filter((item) => item.category === category && item.severity === severity)
+          .reduce((total, item) => total + item.count, 0);
       const parts = [
         count("block") > 0 ? `${count("block")} to fix` : "",
         count("review") > 0 ? `${count("review")} to review` : ""
@@ -574,8 +599,6 @@ async function openPullRequest(ctx: BotContext, issue: Issue, check: ReadyCheck)
 async function createPullRequest(ctx: BotContext, issue: Issue, check: ReadyCheck): Promise<void> {
   const entry = check.entry;
   const branch = branchOf(entry.id);
-  // 扫描结论跟着收录结论一起说，不另开 issue；命中了也不拦 PR
-  const scanLines = scanSection(check.scan);
   await ensureBranch(ctx, branch);
 
   const message = [
@@ -603,13 +626,10 @@ async function createPullRequest(ctx: BotContext, issue: Issue, check: ReadyChec
   await markValidated(ctx, second.commit.sha);
   await ctx.addLabels(pr.number, ["submission"]);
   await ctx.addLabels(issue.number, ["pending"]);
-  await ctx.comment(
-    issue.number,
-    [
-      `校验通过，已创建 PR #${pr.number}，等待维护者审核。合并后插件会在几分钟内出现在网站上。`,
-      ...(scanLines.length > 0 ? ["", ...scanLines] : [])
-    ].join("\n")
-  );
+  // 扫描结论跟着收录结论一起说，不另开 issue；命中了也不拦 PR
+  const commentIntro = `校验通过，已创建 PR #${pr.number}，等待维护者审核。合并后插件会在几分钟内出现在网站上。`;
+  const scanLines = scanSection(check.scan, scanBudget(commentIntro.length + 2));
+  await ctx.comment(issue.number, [commentIntro, ...(scanLines.length > 0 ? ["", ...scanLines] : [])].join("\n"));
 }
 
 /**
@@ -627,7 +647,6 @@ async function refreshPullRequest(
     review: { ...check.entry.review, pr: pr.number }
   };
   const branch = branchOf(entry.id);
-  const scanLines = scanSection(check.scan);
   const prior = await branchEntry(ctx, branch, entry);
   // 上一次没过时这条 PR 被转成了草稿，这次过了就放回可审核
   if (pr.draft) await setDraft(pr, false);
@@ -648,15 +667,11 @@ async function refreshPullRequest(
   await markValidated(ctx, commit?.commit.sha ?? pr.head.sha);
   await ctx.addLabels(pr.number, ["submission"]);
   await ctx.addLabels(issue.number, ["pending"]);
-  await ctx.comment(
-    issue.number,
-    [
-      changed
-        ? `校验通过，PR #${pr.number} 内容已更新，等待维护者审核。`
-        : `校验通过，PR #${pr.number} 内容未变更，等待维护者审核。`,
-      ...(scanLines.length > 0 ? ["", ...scanLines] : [])
-    ].join("\n")
-  );
+  const commentIntro = changed
+    ? `校验通过，PR #${pr.number} 内容已更新，等待维护者审核。`
+    : `校验通过，PR #${pr.number} 内容未变更，等待维护者审核。`;
+  const scanLines = scanSection(check.scan, scanBudget(commentIntro.length + 2));
+  await ctx.comment(issue.number, [commentIntro, ...(scanLines.length > 0 ? ["", ...scanLines] : [])].join("\n"));
 }
 
 /** 一个插件一条分支，重跑时也落在这一条上 */
@@ -798,14 +813,14 @@ async function markValidated(ctx: BotContext, sha: string): Promise<void> {
 
 /** PR 描述由这次的校验结果重新拼一遍，新建与更新共用 */
 function pullRequestBody(issue: Issue, check: ReadyCheck): string {
-  const scanLines = scanSection(check.scan);
-  return [
+  const head = [
     `由提交机器人根据 #${issue.number} 生成，自动校验已通过，等待维护者审核。`,
     "",
     check.preview,
     "",
-    ...(check.notes.length > 0 ? ["**需要人工确认**", "", ...check.notes.map((note) => `- ${note}`), ""] : []),
-    ...(scanLines.length > 0 ? [scanLines.join("\n"), ""] : []),
+    ...(check.notes.length > 0 ? ["**需要人工确认**", "", ...check.notes.map((note) => `- ${note}`), ""] : [])
+  ];
+  const tail = [
     "**审核清单**",
     "",
     "- [ ] README 说明清楚功能和使用方式",
@@ -814,7 +829,11 @@ function pullRequestBody(issue: Issue, check: ReadyCheck): string {
     "- [ ] 标签合适",
     "",
     `Closes #${issue.number}`
-  ].join("\n");
+  ];
+  // 先给固定段落和 run log 链接留位置，剩下的额度才分给扫描明细
+  const fixed = head.join("\n").length + tail.join("\n").length + 2;
+  const scanLines = scanSection(check.scan, scanBudget(fixed));
+  return [...head, ...(scanLines.length > 0 ? [scanLines.join("\n"), ""] : []), ...tail].join("\n");
 }
 
 // ---- 启动 ----

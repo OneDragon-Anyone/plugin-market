@@ -6,7 +6,7 @@
  */
 
 import { lockReadmeDir, readmeCachePath } from "./paths";
-import { GitHubError, githubText } from "./github";
+import { GitHubError, githubText } from "./github-client";
 import type { LockPlugin } from "./lock";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";

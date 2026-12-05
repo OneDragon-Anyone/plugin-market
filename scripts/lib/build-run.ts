@@ -3,7 +3,8 @@
  * 只跟 Actions API 打交道，不涉及投稿结论；查不到运行不算错误，少一条链接而已。
  */
 
-import { github, runLink } from "./github";
+import { github } from "./github-client";
+import { runLink } from "./github-issues";
 
 /** 构建工作流：派发、查运行都从这里取，改名只改一处 */
 const BUILD_WORKFLOW = "build-market.yml";

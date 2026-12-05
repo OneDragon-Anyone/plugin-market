@@ -1,11 +1,12 @@
 """扫描入口：解开 ZIP，按类别调用各扫描模块，汇总成一份 JSON 报告。
 
 由 scan/client.ts 以子进程调用，stdout 最后一行是报告 JSON，退出码固定 0。
-收录时扫一次，静态扫描、依赖扫描、恶意特征扫描三类都跑，用 --checks 选类别。
+收录时扫一次，各类扫描都跑，用 --checks 选类别。
 
 各类别分文件维护，规则数据也放在各自的模块里：
 - static_scan.py      Python 源码 AST：动态执行、命令执行、凭据访问、混淆
 - dependency_scan.py  依赖：依赖清单、捆绑目录、未申报的第三方 import
+- package_scan.py     包内容：随包脚本、编译缓存
 - malware_scan.py     恶意特征：可执行体、二进制头、命令特征串、高熵内容
 新增一类时按同样形式加一个模块，在下面的 scan_zip 里加一行调用；删掉一类反过来即可。
 """
@@ -20,10 +21,11 @@ from typing import Any
 
 import dependency_scan
 import malware_scan
+import package_scan
 import static_scan
 from common import (
     BLOCK,
-    MAX_FINDINGS,
+    MAX_PLACES,
     MAX_SCAN_BYTES,
     REVIEW,
     SCANNER,
@@ -42,16 +44,13 @@ def scan_zip(
 ) -> dict[str, Any]:
     plugin_roots = plugin_roots or set()
     client_roots = client_roots or set()
-    checks = checks or {"static", "dependency", "malware"}
+    checks = checks or {"static", "dependency", "package", "malware"}
     findings: list[dict[str, Any]] = []
     scanned = 0
     python_files = 0
-    truncated = False
-
     with zipfile.ZipFile(zip_path) as archive:
-        # 所有顶层目录都是包自身的模块根，全部收集下去排除。早先只从 set 里取一个，
-        # 顺序随进程哈希种子变：多顶层目录的包会把自己的 import 误判成第三方，
-        # 结论还会按 sha256 缓存下来，首次在哪个进程扫就固定成哪个结论。
+        # 所有顶层目录都是包自身的模块根，全部收集下去排除；只取一个会让多顶层目录的
+        # 包把自己的 import 误判成第三方，而结论按 sha256 缓存后首次扫描就固定下来。
         package_roots: set[str] = set()
         for info in archive.infolist():
             if not safe_name(info.filename):
@@ -72,12 +71,17 @@ def scan_zip(
             except (RuntimeError, zipfile.BadZipFile, OSError) as exc:
                 findings.append(finding("UNREADABLE_ENTRY", BLOCK, SCANNER, name, 0, f"条目无法解压（{exc}），重新打包后发版"))
                 continue
+            if info.file_size > MAX_SCAN_BYTES:
+                limit_mb = MAX_SCAN_BYTES // (1024 * 1024)
+                findings.append(finding("OVERSIZED_ENTRY", REVIEW, SCANNER, name, 0, f"条目解压后超过 {limit_mb}MB，只扫了前 {limit_mb}MB；确认剩余是资源数据，或拆分文件后重新发版"))
 
             if "malware" in checks:
                 findings.extend(malware_scan.scan_executable(name, data))
                 findings.extend(malware_scan.scan_signatures(name, data))
             if "dependency" in checks:
                 findings.extend(dependency_scan.scan_package_files(name))
+            if "package" in checks:
+                findings.extend(package_scan.scan_package_files(name))
             suffix = PurePosixPath(name).suffix.lower()
             if suffix == ".py":
                 python_files += 1
@@ -98,24 +102,40 @@ def scan_zip(
                 if "malware" in checks:
                     findings.extend(malware_scan.scan_text(name, data))
 
-            if len(findings) >= MAX_FINDINGS:
-                truncated = True
-                break
-
-    unique: dict[tuple[str, str, int], dict[str, Any]] = {}
+    # 同一规则同一文案只出一条，记总处数与示例位置，报告不随命中数膨胀
+    grouped: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    seen: set[tuple[str, str, int]] = set()
     for item in findings:
-        unique.setdefault((item["code"], item["file"], item["line"]), item)
-    findings = list(unique.values())[:MAX_FINDINGS]
-    if truncated:
-        findings.append(finding("SCAN_TRUNCATED", REVIEW, SCANNER, "", 0, f"命中项超过 {MAX_FINDINGS} 条已截断，先处理列出的项再发版"))
+        place_key = (item["code"], item["file"], item["line"])
+        if place_key in seen:
+            continue
+        seen.add(place_key)
+        key = (item["category"], item["code"], item["severity"], item["detail"])
+        group = grouped.get(key)
+        place = f"{item['file']}:{item['line']}" if item["line"] else item["file"]
+        if group is None:
+            grouped[key] = {
+                "code": item["code"],
+                "severity": item["severity"],
+                "category": item["category"],
+                "detail": item["detail"],
+                "count": 1,
+                "places": [place],
+            }
+        else:
+            group["count"] += 1
+            if len(group["places"]) < MAX_PLACES:
+                group["places"].append(place)
+
+    findings = list(grouped.values())
 
     return {
         "scannedFiles": scanned,
         "pythonFiles": python_files,
         "findings": findings,
         "summary": {
-            "block": sum(1 for item in findings if item["severity"] == BLOCK),
-            "review": sum(1 for item in findings if item["severity"] == REVIEW),
+            "block": sum(item["count"] for item in findings if item["severity"] == BLOCK),
+            "review": sum(item["count"] for item in findings if item["severity"] == REVIEW),
         },
     }
 
@@ -138,7 +158,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--checks",
-        default="static,dependency,malware",
+        default="static,dependency,package,malware",
         help="Comma separated scan categories to run; default is all of them",
     )
     args = parser.parse_args()

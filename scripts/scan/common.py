@@ -14,7 +14,8 @@ from pathlib import PurePosixPath
 from typing import Any
 
 MAX_SCAN_BYTES = 8 * 1024 * 1024
-MAX_FINDINGS = 60
+# 归类后每条规则在报告里留几个示例位置，评论展示也按这个数截断
+MAX_PLACES = 5
 
 BLOCK = "block"
 REVIEW = "review"
@@ -22,6 +23,8 @@ REVIEW = "review"
 # 报告里的 category 取值；TS 侧按字符串读取，新增类别不必同步改类型
 STATIC = "static"
 DEPENDENCY = "dependency"
+# 包内容问题：打包产物混入等，不是依赖违规
+PACKAGE = "package"
 # 恶意特征扫描的类别，TS 侧按这个值挑出发 issue 的命中项
 VIRUS = "virus"
 # 扫描器自身的问题（读不到条目、命中过多被截断）不算任何一类规则命中

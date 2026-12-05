@@ -4,7 +4,8 @@
  */
 
 import type { MarketSourceEntry } from "@/lib/types";
-import { assetDigest, closeIssue, openIssue, releaseAssetStillThere, tryCommentIssue, type GhRelease, type RepoSummary } from "../lib/github";
+import { assetDigest, releaseAssetStillThere, type GhRelease, type RepoSummary } from "../lib/github-client";
+import { closeIssue, openIssue, tryCommentIssue } from "../lib/github-issues";
 import type { LockPlugin, LockRelease } from "../lib/lock";
 import { issueRef, paragraph, pluginRef } from "./body";
 

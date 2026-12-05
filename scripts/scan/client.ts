@@ -13,10 +13,12 @@ interface ScanFinding {
   severity: "block" | "review";
   /** 类别名由 Python 侧定义，TS 只做展示；新增类别不必同步改这里 */
   category: string;
-  file: string;
-  line: number;
   /** 写成「问题 + 怎么做」，原样进 issue 评论 */
   detail: string;
+  /** 这条规则命中了几处，报告按规则归类后只有一条 */
+  count: number;
+  /** 示例位置，最多几个；count 大于它时只报总数 */
+  places: string[];
 }
 
 export interface ScanReport {
@@ -26,10 +28,10 @@ export interface ScanReport {
   summary: { block: number; review: number };
 }
 
-export type ScanCheck = "static" | "dependency" | "malware";
+export type ScanCheck = "static" | "dependency" | "package" | "malware";
 
 interface ScanOptions {
-  /** 只跑这几类，不给就三类都跑 */
+  /** 只跑这几类，不给就全跑 */
   checks?: ScanCheck[];
   /** 客户端环境里已经装好的 import 名，不当作第三方依赖 */
   clientPackages?: string[];
@@ -53,26 +55,32 @@ export async function scanZip(zipPath: string, options: ScanOptions = {}): Promi
   return report;
 }
 
+/** 路径带双下划线时（如 __pycache__）不加行内代码会被 Markdown 吞掉 */
+function asCode(place: string): string {
+  return place ? `\`${place}\`` : "";
+}
+
 /**
- * 一条命中项一行：位置 + 为什么算问题 + 该怎么改。
- * 同一个包、同一条规则在多处命中时合成一行，只把位置串起来——不合并的话
- * 一个包 import 三次就占三行，注释区读不下去。
+ * 一条命中项：位置 + 为什么算问题 + 该怎么改。
+ * 报告已按规则归类，这里只拼展示文本：示例位置逐行列出，其余只报总数。
  */
 export function findingLines(report: ScanReport, severity: "block" | "review"): string[] {
-  const groups = new Map<string, { sample: ScanFinding; places: string[] }>();
-  for (const item of report.findings) {
-    if (item.severity !== severity) continue;
-    const place = `${item.file}${item.line ? `:${item.line}` : ""}`;
-    const key = `${item.category}/${item.code} ${item.detail}`;
-    const group = groups.get(key);
-    if (group) group.places.push(place);
-    else groups.set(key, { sample: item, places: [place] });
-  }
-  return [...groups.values()].map(({ sample, places }) => {
-    const shown = places.slice(0, 5).join("、");
-    const more = places.length > 5 ? ` 等 ${places.length} 处` : "";
-    return `\`${sample.category}/${sample.code}\` ${shown}${more} — ${sample.detail}`;
-  });
+  return report.findings
+    .filter((item) => item.severity === severity)
+    .map((item) => {
+      const label = `\`${item.category}/${item.code}\``;
+      if (item.count === 1 && item.places.length === 1) {
+        return `${[label, asCode(item.places[0])].filter(Boolean).join(" ")} — ${item.detail}`;
+      }
+      const lines = [
+        `${label} — ${item.detail}`,
+        ...item.places.map((place) => `  - ${asCode(place)}`)
+      ];
+      if (item.count > item.places.length) {
+        lines.push(`  - 共 ${item.count} 处，仅列前 ${item.places.length} 处`);
+      }
+      return lines.join("\n");
+    });
 }
 
 /** 说清这份结论覆盖了什么，免得人以为整包都被检查过 */

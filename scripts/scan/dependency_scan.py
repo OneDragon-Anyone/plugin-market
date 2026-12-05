@@ -1,7 +1,7 @@
 """依赖扫描：插件包有没有绕开客户端自带的依赖体系。
 
-检查包内是否夹带依赖清单、捆绑依赖目录、可执行脚本，以及 Python 源码是否引用了
-标准库和客户端之外的第三方包。静态代码规则在 static_scan.py。
+检查包内是否夹带依赖清单、捆绑依赖目录，以及 Python 源码是否引用了标准库和
+客户端之外的第三方包。随包脚本、编译缓存等打包残留归 package_scan.py。
 """
 
 from __future__ import annotations
@@ -26,12 +26,15 @@ NETWORK_ROOTS = {
     "smtplib", "telnetlib", "webbrowser", "urllib3", "websocket",
     "http", "paramiko", "ssl",
 }
-SCRIPT_SUFFIXES = {".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".jse", ".hta", ".wsf", ".sh"}
 DEPENDENCY_FILES = {
     "requirements.txt", "pyproject.toml", "setup.py", "setup.cfg",
     "pipfile", "pipfile.lock", "poetry.lock", "uv.lock", "pdm.lock",
     "environment.yml", "environment.yaml",
 }
+BUNDLED_DIR_PARTS = {"site-packages", "node_modules", "vendor"}
+# pip 安装的依赖带元数据目录与安装包文件，改了外层目录名也能认出来
+METADATA_DIR_SUFFIXES = (".dist-info", ".egg-info")
+DEPENDENCY_ARCHIVE_SUFFIXES = {".whl", ".egg"}
 
 
 def scan_python_imports(
@@ -92,20 +95,21 @@ def scan_python_imports(
 
 
 def scan_package_files(file: str) -> list[dict[str, Any]]:
-    """按文件名判断：依赖清单、捆绑的依赖目录、随包携带的脚本。"""
+    """按文件名判断：依赖清单、捆绑的依赖目录。"""
     out: list[dict[str, Any]] = []
     path = PurePosixPath(file)
     name = path.name.lower()
     suffix = path.suffix.lower()
 
-    if suffix in SCRIPT_SUFFIXES:
-        out.append(
-            finding("SCRIPT_IN_PACKAGE", REVIEW, DEPENDENCY, file, 0, f"包内带 {suffix} 脚本，说明用途或移出安装包；客户端不需要外部脚本")
-        )
     if name in DEPENDENCY_FILES or (name.startswith("requirements") and name.endswith(".txt")):
         out.append(finding("DEPENDENCY_FILE", BLOCK, DEPENDENCY, file, 0, f"包内带依赖清单 {name}，移除；依赖由客户端统一提供"))
+    if suffix in DEPENDENCY_ARCHIVE_SUFFIXES:
+        out.append(finding("DEPENDENCY_ARCHIVE", BLOCK, DEPENDENCY, file, 0, f"包内带依赖安装包 {suffix}，移除；依赖由客户端统一提供"))
     # 目录名逐段比，从包根开始算：插件包的 plugin.json 就在根上，没有外层包装目录，
     # 只从第二段看会漏掉 vendor/、site-packages/ 这种直接放在根上的情况
-    if any(part.lower() in {"site-packages", "node_modules", "vendor", "__pycache__"} for part in path.parts[:-1]):
+    if any(
+        part.lower() in BUNDLED_DIR_PARTS or part.lower().endswith(METADATA_DIR_SUFFIXES)
+        for part in path.parts[:-1]
+    ):
         out.append(finding("BUNDLED_DEPENDENCY_DIR", BLOCK, DEPENDENCY, file, 0, "包内捆绑了依赖目录，移除；依赖由客户端统一提供"))
     return out

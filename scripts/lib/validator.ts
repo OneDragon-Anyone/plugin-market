@@ -1,7 +1,7 @@
 /** 插件包校验：下载 `<id>.zip`，起工具仓的 validate_plugin.py 过一遍。 */
 
 import { formatSize } from "./format";
-import { downloadBytes, type GhRelease, listReleases } from "./github";
+import { downloadBytes, type GhRelease, listReleases } from "./github-client";
 import { toolsDir } from "./paths";
 import { lastJsonLine, runPython } from "./python";
 import { type MarketPolicy } from "@/lib/types";
