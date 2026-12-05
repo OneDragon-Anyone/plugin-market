@@ -31,6 +31,10 @@ DEPENDENCY_FILES = {
     "pipfile", "pipfile.lock", "poetry.lock", "uv.lock", "pdm.lock",
     "environment.yml", "environment.yaml",
 }
+BUNDLED_DIR_PARTS = {"site-packages", "node_modules", "vendor"}
+# pip 安装的依赖带元数据目录与安装包文件，改了外层目录名也能认出来
+METADATA_DIR_SUFFIXES = (".dist-info", ".egg-info")
+DEPENDENCY_ARCHIVE_SUFFIXES = {".whl", ".egg"}
 
 
 def scan_python_imports(
@@ -95,11 +99,17 @@ def scan_package_files(file: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     path = PurePosixPath(file)
     name = path.name.lower()
+    suffix = path.suffix.lower()
 
     if name in DEPENDENCY_FILES or (name.startswith("requirements") and name.endswith(".txt")):
         out.append(finding("DEPENDENCY_FILE", BLOCK, DEPENDENCY, file, 0, f"包内带依赖清单 {name}，移除；依赖由客户端统一提供"))
+    if suffix in DEPENDENCY_ARCHIVE_SUFFIXES:
+        out.append(finding("DEPENDENCY_ARCHIVE", BLOCK, DEPENDENCY, file, 0, f"包内带依赖安装包 {suffix}，移除；依赖由客户端统一提供"))
     # 目录名逐段比，从包根开始算：插件包的 plugin.json 就在根上，没有外层包装目录，
     # 只从第二段看会漏掉 vendor/、site-packages/ 这种直接放在根上的情况
-    if any(part.lower() in {"site-packages", "node_modules", "vendor"} for part in path.parts[:-1]):
+    if any(
+        part.lower() in BUNDLED_DIR_PARTS or part.lower().endswith(METADATA_DIR_SUFFIXES)
+        for part in path.parts[:-1]
+    ):
         out.append(finding("BUNDLED_DEPENDENCY_DIR", BLOCK, DEPENDENCY, file, 0, "包内捆绑了依赖目录，移除；依赖由客户端统一提供"))
     return out
