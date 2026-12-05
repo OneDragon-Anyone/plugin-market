@@ -11,6 +11,7 @@ import {
   commentIssue,
   ensureLabels as ensureRepoLabels,
   graphql,
+  scanBudget,
   withRunLog,
   type GhRepo,
   GitHubError
@@ -410,15 +411,6 @@ async function scanSubmission(
     notes.push(`安全扫描没跑起来（${errorMessage(error).slice(0, 160)}），合并前请自己看一下源码。`);
     return null;
   }
-}
-
-/** GitHub 正文上限，留一段余量给平台计数差异 */
-const BODY_LIMIT = 65536;
-const BODY_HEADROOM = 512;
-
-/** 固定段落占掉多少后扫描明细还能用多少字符；run log 链接也算正文 */
-function scanBudget(fixedLength: number): number {
-  return Math.max(0, BODY_LIMIT - BODY_HEADROOM - fixedLength - withRunLog("").length);
 }
 
 /** 超预算时整组丢，先丢「需要确认」再丢「必须处理」；处数与摘要仍按完整结果算 */

@@ -248,6 +248,15 @@ export function withRunLog(body: string): string {
   return `${body}\n\n${runLink(RUN_WORKFLOW, RUN_LOG_URL)}`;
 }
 
+/** GitHub 正文上限，留一段余量给平台计数差异 */
+const BODY_LIMIT = 65536;
+const BODY_HEADROOM = 512;
+
+/** 固定段落占掉多少后，扫描明细还能用多少字符；run log 链接也算正文 */
+export function scanBudget(fixedLength: number): number {
+  return Math.max(0, BODY_LIMIT - BODY_HEADROOM - fixedLength - withRunLog("").length);
+}
+
 /**
  * 仓库用到的标签，一处定义。
  * 提交机器人靠它建标签、打标签，构建流程开自动 issue 时也用它，
