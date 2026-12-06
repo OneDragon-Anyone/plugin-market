@@ -1,11 +1,26 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 
 interface Calls {
   index: number;
   graphql: number;
+  token: number;
   dispatch: number;
+  auth: string;
 }
+
+let appKeyPem = "";
+
+beforeAll(async () => {
+  const { privateKey } = (await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"]
+  )) as CryptoKeyPair;
+  const pkcs8 = (await crypto.subtle.exportKey("pkcs8", privateKey)) as ArrayBuffer;
+  const binary = String.fromCharCode(...new Uint8Array(pkcs8));
+  appKeyPem = `-----BEGIN PRIVATE KEY-----\n${btoa(binary)}\n-----END PRIVATE KEY-----`;
+});
 
 interface ReleaseFixture {
   tag: string;
@@ -51,6 +66,9 @@ function makeEnv() {
       }
     },
     GH_TOKEN: "test-token",
+    GITHUB_APP_ID: "123",
+    GITHUB_APP_INSTALLATION_ID: "456",
+    GITHUB_APP_PRIVATE_KEY: appKeyPem,
     INDEX_URL: "https://index.test/plugins.json",
     DATA_REPO: "one/data",
     WORKFLOW: "build-market.yml",
@@ -60,7 +78,7 @@ function makeEnv() {
 }
 
 function mockFetch(fixtures: Record<string, unknown>, status = { value: 204 }): Calls {
-  const calls: Calls = { index: 0, graphql: 0, dispatch: 0 };
+  const calls: Calls = { index: 0, graphql: 0, token: 0, dispatch: 0, auth: "" };
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url === "https://index.test/plugins.json") {
@@ -78,8 +96,13 @@ function mockFetch(fixtures: Record<string, unknown>, status = { value: 204 }): 
       }
       return Response.json({ data });
     }
+    if (url.endsWith("/access_tokens")) {
+      calls.token += 1;
+      return Response.json({ token: "app-token" }, { status: 201 });
+    }
     if (url.endsWith("/dispatches")) {
       calls.dispatch += 1;
+      calls.auth = (init?.headers as Record<string, string>).authorization;
       return new Response(null, { status: status.value });
     }
     throw new Error(`unexpected fetch: ${url}`);
@@ -119,6 +142,19 @@ describe("release watcher", () => {
     fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
     await run(env);
     expect(calls.dispatch).toBe(1);
+  });
+
+  it("用 App 安装令牌派发，不落到 PAT 身份", async () => {
+    const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
+    const calls = mockFetch(fixtures);
+    const env = makeEnv();
+    await run(env);
+
+    fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
+    await run(env);
+    expect(calls.dispatch).toBe(1);
+    expect(calls.token).toBe(1);
+    expect(calls.auth).toBe("bearer app-token");
   });
 
   it("上游数据没变时连续运行不触发", async () => {
