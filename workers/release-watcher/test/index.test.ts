@@ -10,6 +10,7 @@ interface Calls {
 }
 
 let appKeyPem = "";
+let pkcs1KeyPem = "";
 
 beforeAll(async () => {
   const { privateKey } = (await crypto.subtle.generateKey(
@@ -18,9 +19,33 @@ beforeAll(async () => {
     ["sign", "verify"]
   )) as CryptoKeyPair;
   const pkcs8 = (await crypto.subtle.exportKey("pkcs8", privateKey)) as ArrayBuffer;
-  const binary = String.fromCharCode(...new Uint8Array(pkcs8));
-  appKeyPem = `-----BEGIN PRIVATE KEY-----\n${btoa(binary)}\n-----END PRIVATE KEY-----`;
+  const bytes = new Uint8Array(pkcs8);
+  appKeyPem = `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...bytes))}\n-----END PRIVATE KEY-----`;
+  const pkcs1 = pkcs8ToPkcs1(bytes);
+  pkcs1KeyPem = `-----BEGIN RSA PRIVATE KEY-----\n${btoa(String.fromCharCode(...pkcs1))}\n-----END RSA PRIVATE KEY-----`;
 });
+
+/** 去掉 PKCS#8 外壳得到 PKCS#1，模拟 GitHub 下载的私钥格式 */
+function pkcs8ToPkcs1(pkcs8: Uint8Array): Uint8Array {
+  const outer = derSlice(pkcs8, 0);
+  const version = derSlice(pkcs8, outer.body);
+  const algorithm = derSlice(pkcs8, version.body + version.len);
+  const octet = derSlice(pkcs8, algorithm.body + algorithm.len);
+  return pkcs8.slice(octet.body, octet.body + octet.len);
+}
+
+function derSlice(bytes: Uint8Array, offset: number): { body: number; len: number } {
+  let pos = offset + 1;
+  let len = bytes[pos];
+  pos += 1;
+  if (len & 0x80) {
+    const count = len & 0x7f;
+    len = 0;
+    for (let i = 0; i < count; i += 1) len = len * 256 + bytes[pos + i];
+    pos += count;
+  }
+  return { body: pos, len };
+}
 
 interface ReleaseFixture {
   tag: string;
@@ -56,7 +81,7 @@ function repoFixture(repo: string, releases: ReleaseFixture[]) {
   };
 }
 
-function makeEnv() {
+function makeEnv(key = appKeyPem) {
   const store = new Map<string, string>();
   return {
     STATE: {
@@ -68,7 +93,7 @@ function makeEnv() {
     GH_TOKEN: "test-token",
     GITHUB_APP_ID: "123",
     GITHUB_APP_INSTALLATION_ID: "456",
-    GITHUB_APP_PRIVATE_KEY: appKeyPem,
+    GITHUB_APP_PRIVATE_KEY: key,
     INDEX_URL: "https://index.test/plugins.json",
     DATA_REPO: "one/data",
     WORKFLOW: "build-market.yml",
@@ -154,6 +179,18 @@ describe("release watcher", () => {
     await run(env);
     expect(calls.dispatch).toBe(1);
     expect(calls.token).toBe(1);
+    expect(calls.auth).toBe("bearer app-token");
+  });
+
+  it("GitHub 下载的 PKCS#1 私钥也能直接用", async () => {
+    const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
+    const calls = mockFetch(fixtures);
+    const env = makeEnv(pkcs1KeyPem);
+    await run(env);
+
+    fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
+    await run(env);
+    expect(calls.dispatch).toBe(1);
     expect(calls.auth).toBe("bearer app-token");
   });
 

@@ -238,7 +238,7 @@ async function installationToken(env: Env): Promise<string> {
   const unsigned = `${base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }))}.${claims}`;
   const key = await crypto.subtle.importKey(
     "pkcs8",
-    pemToBytes(env.GITHUB_APP_PRIVATE_KEY),
+    privateKeyDer(env.GITHUB_APP_PRIVATE_KEY),
     { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
     false,
     ["sign"]
@@ -258,8 +258,42 @@ async function installationToken(env: Env): Promise<string> {
   return ((await res.json()) as { token: string }).token;
 }
 
+/** GitHub 下载的私钥是 PKCS#1，WebCrypto 只认 PKCS#8：导入前补上算法标识 */
+function privateKeyDer(pem: string): Uint8Array {
+  const bytes = pemToBytes(pem);
+  return /BEGIN RSA PRIVATE KEY/.test(pem) ? pkcs1ToPkcs8(bytes) : bytes;
+}
+
+function pkcs1ToPkcs8(pkcs1: Uint8Array): Uint8Array {
+  const version = new Uint8Array([0x02, 0x01, 0x00]);
+  const rsaAlgorithm = new Uint8Array([0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00]);
+  return derWrap(0x30, concat(version, rsaAlgorithm, derWrap(0x04, pkcs1)));
+}
+
+function derWrap(tag: number, content: Uint8Array): Uint8Array {
+  const head = content.length < 0x80
+    ? [tag, content.length]
+    : content.length < 0x100
+      ? [tag, 0x81, content.length]
+      : [tag, 0x82, content.length >> 8, content.length & 0xff];
+  const out = new Uint8Array(head.length + content.length);
+  out.set(head);
+  out.set(content, head.length);
+  return out;
+}
+
+function concat(...parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
 function pemToBytes(pem: string): Uint8Array {
-  const binary = atob(pem.replace(/-----(BEGIN|END) PRIVATE KEY-----/g, "").replace(/\s+/g, ""));
+  const binary = atob(pem.replace(/-----(BEGIN|END) (RSA )?PRIVATE KEY-----/g, "").replace(/\s+/g, ""));
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
   return bytes;
