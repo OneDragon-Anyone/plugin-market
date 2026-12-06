@@ -1,0 +1,210 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import worker from "../src/index";
+
+interface Calls {
+  index: number;
+  graphql: number;
+  dispatch: number;
+}
+
+interface ReleaseFixture {
+  tag: string;
+  assetId?: string;
+  updatedAt?: string;
+}
+
+function repoFixture(repo: string, releases: ReleaseFixture[]) {
+  return {
+    databaseId: 1,
+    nameWithOwner: repo,
+    isPrivate: false,
+    isArchived: false,
+    isFork: false,
+    stargazerCount: 0,
+    owner: { login: repo.split("/")[0] },
+    releases: {
+      nodes: releases.map((release, index) => ({
+        databaseId: index + 1,
+        tagName: release.tag,
+        isDraft: false,
+        isPrerelease: false,
+        immutable: false,
+        createdAt: "2026-01-01T00:00:00Z",
+        publishedAt: "2026-01-01T00:00:00Z",
+        updatedAt: release.updatedAt ?? "2026-01-01T00:00:00Z",
+        tagCommit: { oid: "abc123" },
+        releaseAssets: {
+          nodes: [{ id: release.assetId ?? "asset-1", name: "plugin.zip", size: 1024, digest: null, downloadCount: 0 }]
+        }
+      }))
+    }
+  };
+}
+
+function makeEnv() {
+  const store = new Map<string, string>();
+  return {
+    STATE: {
+      get: async (key: string) => store.get(key) ?? null,
+      put: async (key: string, value: string) => {
+        store.set(key, value);
+      }
+    },
+    GH_TOKEN: "test-token",
+    INDEX_URL: "https://index.test/plugins.json",
+    DATA_REPO: "one/data",
+    WORKFLOW: "build-market.yml",
+    REF: "master",
+    store
+  };
+}
+
+function mockFetch(fixtures: Record<string, unknown>, status = { value: 204 }): Calls {
+  const calls: Calls = { index: 0, graphql: 0, dispatch: 0 };
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === "https://index.test/plugins.json") {
+      calls.index += 1;
+      return Response.json(Object.keys(fixtures).map((repo) => ({ repo: `https://github.com/${repo}` })));
+    }
+    if (url.endsWith("/graphql")) {
+      calls.graphql += 1;
+      const body = JSON.parse(String(init?.body)) as { variables: Record<string, string> };
+      const count = Object.keys(body.variables).length / 2;
+      const data: Record<string, unknown> = {};
+      for (let i = 0; i < count; i += 1) {
+        const repo = `${body.variables[`o${i}`]}/${body.variables[`n${i}`]}`;
+        data[`r${i}`] = fixtures[repo] ?? null;
+      }
+      return Response.json({ data });
+    }
+    if (url.endsWith("/dispatches")) {
+      calls.dispatch += 1;
+      return new Response(null, { status: status.value });
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  });
+  return calls;
+}
+
+async function run(env: ReturnType<typeof makeEnv>): Promise<void> {
+  await worker.scheduled({} as ScheduledController, env as never, {} as ExecutionContext);
+}
+
+function seenKeys(env: ReturnType<typeof makeEnv>): string[] {
+  const raw = env.store.get("fingerprints-v1");
+  return raw ? Object.keys(JSON.parse(raw)) : [];
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("release watcher", () => {
+  it("首次运行只建立基线，不触发", async () => {
+    const calls = mockFetch({ "a/b": repoFixture("a/b", [{ tag: "v1" }]) });
+    const env = makeEnv();
+    await run(env);
+
+    expect(calls.dispatch).toBe(0);
+    expect(seenKeys(env)).toEqual(["a/b"]);
+  });
+
+  it("出现新 release 触发一次", async () => {
+    const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
+    const calls = mockFetch(fixtures);
+    const env = makeEnv();
+    await run(env);
+
+    fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
+    await run(env);
+    expect(calls.dispatch).toBe(1);
+  });
+
+  it("上游数据没变时连续运行不触发", async () => {
+    const calls = mockFetch({ "a/b": repoFixture("a/b", [{ tag: "v1" }]) });
+    const env = makeEnv();
+    await run(env);
+    await run(env);
+
+    expect(calls.dispatch).toBe(0);
+  });
+
+  it("同 tag 换了附件也触发", async () => {
+    const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1", assetId: "old" }]) };
+    const calls = mockFetch(fixtures);
+    const env = makeEnv();
+    await run(env);
+
+    fixtures["a/b"] = repoFixture("a/b", [{ tag: "v1", assetId: "new" }]);
+    await run(env);
+    expect(calls.dispatch).toBe(1);
+  });
+
+  it("release 说明或标记被编辑也触发", async () => {
+    const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
+    const calls = mockFetch(fixtures);
+    const env = makeEnv();
+    await run(env);
+
+    fixtures["a/b"] = repoFixture("a/b", [{ tag: "v1", updatedAt: "2026-01-02T00:00:00Z" }]);
+    await run(env);
+    expect(calls.dispatch).toBe(1);
+  });
+
+  it("删掉 release 也触发", async () => {
+    const fixtures: Record<string, unknown> = {
+      "a/b": repoFixture("a/b", [{ tag: "v2", assetId: "b" }, { tag: "v1", assetId: "a" }])
+    };
+    const calls = mockFetch(fixtures);
+    const env = makeEnv();
+    await run(env);
+
+    fixtures["a/b"] = repoFixture("a/b", [{ tag: "v1", assetId: "a" }]);
+    await run(env);
+    expect(calls.dispatch).toBe(1);
+  });
+
+  it("只改 star 或下载数不触发", async () => {
+    const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
+    const calls = mockFetch(fixtures);
+    const env = makeEnv();
+    await run(env);
+
+    const fixture = fixtures["a/b"] as ReturnType<typeof repoFixture>;
+    fixture.stargazerCount = 999;
+    fixture.releases.nodes[0].releaseAssets.nodes[0].downloadCount = 999;
+    await run(env);
+    expect(calls.dispatch).toBe(0);
+  });
+
+  it("新收录的仓库只登记指纹，不重复触发", async () => {
+    const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
+    const calls = mockFetch(fixtures);
+    const env = makeEnv();
+    await run(env);
+
+    fixtures["c/d"] = repoFixture("c/d", [{ tag: "v9" }]);
+    await run(env);
+    expect(calls.dispatch).toBe(0);
+    expect(seenKeys(env).sort()).toEqual(["a/b", "c/d"]);
+  });
+
+  it("触发失败时不记账，下一轮还能重试", async () => {
+    const status = { value: 204 };
+    const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
+    const calls = mockFetch(fixtures, status);
+    const env = makeEnv();
+    await run(env);
+    const before = env.store.get("fingerprints-v1");
+
+    fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
+    status.value = 500;
+    await expect(run(env)).rejects.toThrow("触发构建失败");
+    expect(env.store.get("fingerprints-v1")).toBe(before);
+
+    status.value = 204;
+    await run(env);
+    expect(calls.dispatch).toBe(2);
+  });
+});

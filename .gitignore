@@ -22,6 +22,10 @@ pnpm-debug.log*
 .tmp_*/
 tmp/
 
+# Worker local state
+.wrangler/
+.dev.vars
+
 # Local env
 .env
 .env.*

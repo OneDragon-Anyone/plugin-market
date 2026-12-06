@@ -1,0 +1,17 @@
+name = "release-watcher-plugin-data"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[triggers]
+crons = ["* * * * *"]
+
+[[kv_namespaces]]
+binding = "STATE"
+# 命名空间标题 release-watcher-plugin-data
+id = "b4c6cff483d046d490711144ece29b9e"
+
+[vars]
+INDEX_URL = "https://zzz-plugin-data.onedragon-anyone.top/api/v1/plugins.json"
+DATA_REPO = "OneDragon-Anyone/plugin-data"
+WORKFLOW = "build-market.yml"
+REF = "master"
