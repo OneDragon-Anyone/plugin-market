@@ -3,8 +3,13 @@
 interface Env {
   /** 每个仓库一份数据指纹，只用于防重复触发，不参与收录判断 */
   STATE: KVNamespace;
-  /** 细粒度 PAT：自带公开仓只读，另在目标数据仓有 Actions 写权限 */
+  /** 细粒度 PAT：只用来读第三方公开仓的 release，不参与触发 */
   GH_TOKEN: string;
+  /** 组织 GitHub App：用它的安装令牌触发构建，运行记录显示 App 而不是个人账号 */
+  GITHUB_APP_ID: string;
+  GITHUB_APP_INSTALLATION_ID: string;
+  /** App 私钥（PKCS#8 PEM），通过 wrangler secret 写入 */
+  GITHUB_APP_PRIVATE_KEY: string;
   /** 数据仓的插件索引，用来取要盯的仓库列表 */
   INDEX_URL: string;
   /** 被触发的数据仓，形如 owner/repo */
@@ -215,7 +220,7 @@ async function dispatchBuild(env: Env): Promise<void> {
   const res = await fetch(`${API}/repos/${env.DATA_REPO}/actions/workflows/${env.WORKFLOW}/dispatches`, {
     method: "POST",
     headers: {
-      authorization: `bearer ${env.GH_TOKEN}`,
+      authorization: `bearer ${await installationToken(env)}`,
       accept: "application/vnd.github+json",
       "content-type": "application/json",
       "user-agent": "release-watcher-plugin-data",
@@ -224,4 +229,79 @@ async function dispatchBuild(env: Env): Promise<void> {
     body: JSON.stringify({ ref: env.REF })
   });
   if (res.status !== 204) throw new Error(`触发构建失败：HTTP ${res.status} ${await res.text()}`);
+}
+
+/** 用 App 私钥签一个短时 JWT，再换安装令牌；令牌一小时有效，只在真正触发时换一次 */
+async function installationToken(env: Env): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const claims = base64url(JSON.stringify({ iat: now - 60, exp: now + 540, iss: env.GITHUB_APP_ID }));
+  const unsigned = `${base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }))}.${claims}`;
+  const key = await crypto.subtle.importKey(
+    "pkcs8",
+    privateKeyDer(env.GITHUB_APP_PRIVATE_KEY),
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(unsigned));
+
+  const res = await fetch(`${API}/app/installations/${env.GITHUB_APP_INSTALLATION_ID}/access_tokens`, {
+    method: "POST",
+    headers: {
+      authorization: `bearer ${unsigned}.${base64url(signature)}`,
+      accept: "application/vnd.github+json",
+      "user-agent": "release-watcher-plugin-data",
+      "x-github-api-version": "2022-11-28"
+    }
+  });
+  if (res.status !== 201) throw new Error(`换取安装令牌失败：HTTP ${res.status} ${await res.text()}`);
+  return ((await res.json()) as { token: string }).token;
+}
+
+/** GitHub 下载的私钥是 PKCS#1，WebCrypto 只认 PKCS#8：导入前补上算法标识 */
+function privateKeyDer(pem: string): Uint8Array {
+  const bytes = pemToBytes(pem);
+  return /BEGIN RSA PRIVATE KEY/.test(pem) ? pkcs1ToPkcs8(bytes) : bytes;
+}
+
+function pkcs1ToPkcs8(pkcs1: Uint8Array): Uint8Array {
+  const version = new Uint8Array([0x02, 0x01, 0x00]);
+  const rsaAlgorithm = new Uint8Array([0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00]);
+  return derWrap(0x30, concat(version, rsaAlgorithm, derWrap(0x04, pkcs1)));
+}
+
+function derWrap(tag: number, content: Uint8Array): Uint8Array {
+  const head = content.length < 0x80
+    ? [tag, content.length]
+    : content.length < 0x100
+      ? [tag, 0x81, content.length]
+      : [tag, 0x82, content.length >> 8, content.length & 0xff];
+  const out = new Uint8Array(head.length + content.length);
+  out.set(head);
+  out.set(content, head.length);
+  return out;
+}
+
+function concat(...parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+function pemToBytes(pem: string): Uint8Array {
+  const binary = atob(pem.replace(/-----(BEGIN|END) (RSA )?PRIVATE KEY-----/g, "").replace(/\s+/g, ""));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function base64url(value: string | ArrayBuffer): string {
+  const bytes = typeof value === "string" ? new TextEncoder().encode(value) : new Uint8Array(value);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
