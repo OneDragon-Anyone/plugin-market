@@ -7,6 +7,8 @@ interface Calls {
   token: number;
   dispatch: number;
   auth: string;
+  methods: string[];
+  bodies: string[];
 }
 
 let appKeyPem = "";
@@ -103,7 +105,7 @@ function makeEnv(key = appKeyPem) {
 }
 
 function mockFetch(fixtures: Record<string, unknown>, status = { value: 204 }, redirectTo?: string): Calls {
-  const calls: Calls = { index: 0, graphql: 0, token: 0, dispatch: 0, auth: "" };
+  const calls: Calls = { index: 0, graphql: 0, token: 0, dispatch: 0, auth: "", methods: [], bodies: [] };
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url === "https://index.test/plugins.json") {
@@ -128,6 +130,8 @@ function mockFetch(fixtures: Record<string, unknown>, status = { value: 204 }, r
     if (url.endsWith("/dispatches")) {
       calls.dispatch += 1;
       calls.auth = (init?.headers as Record<string, string>).authorization;
+      calls.methods.push(init?.method ?? "GET");
+      calls.bodies.push(String(init?.body));
       if (init?.redirect !== "manual") throw new Error(`dispatches 必须自己跟跳转，实际 redirect=${init?.redirect}`);
       if (redirectTo && !url.startsWith("https://api.github.com/repositories/")) {
         return new Response(null, { status: 301, headers: { location: redirectTo } });
@@ -295,6 +299,8 @@ describe("release watcher", () => {
     await run(env);
     expect(calls.dispatch).toBe(2);
     expect(calls.auth).toBe("bearer app-token");
+    expect(calls.methods).toEqual(["POST", "POST"]);
+    expect(calls.bodies).toEqual([JSON.stringify({ ref: "master" }), JSON.stringify({ ref: "master" })]);
   });
 
   it("跳转到 API 以外的主机时拒绝，不把令牌带出去", async () => {
