@@ -102,7 +102,7 @@ function makeEnv(key = appKeyPem) {
   };
 }
 
-function mockFetch(fixtures: Record<string, unknown>, status = { value: 204 }): Calls {
+function mockFetch(fixtures: Record<string, unknown>, status = { value: 204 }, redirectTo?: string): Calls {
   const calls: Calls = { index: 0, graphql: 0, token: 0, dispatch: 0, auth: "" };
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -128,6 +128,10 @@ function mockFetch(fixtures: Record<string, unknown>, status = { value: 204 }): 
     if (url.endsWith("/dispatches")) {
       calls.dispatch += 1;
       calls.auth = (init?.headers as Record<string, string>).authorization;
+      if (init?.redirect !== "manual") throw new Error(`dispatches 必须自己跟跳转，实际 redirect=${init?.redirect}`);
+      if (redirectTo && !url.startsWith("https://api.github.com/repositories/")) {
+        return new Response(null, { status: 301, headers: { location: redirectTo } });
+      }
       return new Response(null, { status: status.value });
     }
     throw new Error(`unexpected fetch: ${url}`);
@@ -279,5 +283,28 @@ describe("release watcher", () => {
     status.value = 204;
     await run(env);
     expect(calls.dispatch).toBe(2);
+  });
+
+  it("数据仓改名后按 301 指到的新地址重发 POST", async () => {
+    const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
+    const calls = mockFetch(fixtures, { value: 204 }, "https://api.github.com/repositories/42/actions/workflows/build-market.yml/dispatches");
+    const env = makeEnv();
+    await run(env);
+
+    fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
+    await run(env);
+    expect(calls.dispatch).toBe(2);
+    expect(calls.auth).toBe("bearer app-token");
+  });
+
+  it("跳转到 API 以外的主机时拒绝，不把令牌带出去", async () => {
+    const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
+    const calls = mockFetch(fixtures, { value: 204 }, "https://evil.test/steal");
+    const env = makeEnv();
+    await run(env);
+
+    fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
+    await expect(run(env)).rejects.toThrow("非预期主机");
+    expect(calls.dispatch).toBe(1);
   });
 });

@@ -216,19 +216,44 @@ async function saveSeen(kv: KVNamespace, found: Seen, seen: Seen): Promise<void>
   await kv.put(STATE_KEY, JSON.stringify({ ...seen, ...found }));
 }
 
+/** 仓库改名后 GitHub 会对旧名字回 301，指向 /repositories/<id>；这里要手动跟，不能让 fetch 自己跟 */
+const REDIRECT_CODES = [301, 307, 308];
+
 async function dispatchBuild(env: Env): Promise<void> {
-  const res = await fetch(`${API}/repos/${env.DATA_REPO}/actions/workflows/${env.WORKFLOW}/dispatches`, {
+  const token = await installationToken(env);
+  const body = JSON.stringify({ ref: env.REF });
+  const target = `${API}/repos/${env.DATA_REPO}/actions/workflows/${env.WORKFLOW}/dispatches`;
+
+  let res = await postDispatch(target, token, body);
+  if (REDIRECT_CODES.includes(res.status)) res = await postDispatch(redirectTarget(res), token, body);
+  if (res.status !== 204) throw new Error(`触发构建失败：HTTP ${res.status} ${await res.text()}`);
+}
+
+/** 自己发 POST：fetch 自动跟随 301 时会退化成 GET，dispatch 会静默变成 404 */
+function postDispatch(url: string, token: string, body: string): Promise<Response> {
+  return fetch(url, {
     method: "POST",
+    redirect: "manual",
     headers: {
-      authorization: `bearer ${await installationToken(env)}`,
+      authorization: `bearer ${token}`,
       accept: "application/vnd.github+json",
       "content-type": "application/json",
       "user-agent": "release-watcher-plugin-data",
       "x-github-api-version": "2022-11-28"
     },
-    body: JSON.stringify({ ref: env.REF })
+    body
   });
-  if (res.status !== 204) throw new Error(`触发构建失败：HTTP ${res.status} ${await res.text()}`);
+}
+
+/** 重定向目标只认 GitHub API 自己，避免令牌被带到别的主机 */
+function redirectTarget(res: Response): string {
+  const location = res.headers.get("location");
+  if (!location) throw new Error(`触发构建失败：HTTP ${res.status} 未给出跳转地址`);
+  const target = new URL(location, API);
+  if (target.origin !== new URL(API).origin) {
+    throw new Error(`触发构建失败：跳转到了非预期主机 ${target.origin}`);
+  }
+  return target.toString();
 }
 
 /** 用 App 私钥签一个短时 JWT，再换安装令牌；令牌一小时有效，只在真正触发时换一次 */
