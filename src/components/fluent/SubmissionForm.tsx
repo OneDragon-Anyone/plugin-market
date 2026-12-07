@@ -15,7 +15,7 @@ import {
   Search20Regular,
   Send20Regular
 } from "@fluentui/react-icons";
-import { issueUrl } from "@/lib/site";
+import { issueUrl, repoHomeUrl } from "@/lib/site";
 import { withBase } from "@/lib/utils";
 import { ID_PATTERN, SUBMISSION_HEADINGS, NO_RESPONSE, normalizeTags, tagProblem } from "@/lib/types";
 import { riskLabels } from "@/lib/risk";
@@ -59,8 +59,10 @@ export const SubmissionForm: React.FC = () => {
   const allConfirmed =
     confirms.maintained && confirms.released && confirms.responsibility;
 
+  const repoReady = repoHomeUrl() !== "";
+
   const canSubmit =
-    manifest !== null && errors.length === 0 && allConfirmed && !tagError;
+    repoReady && manifest !== null && errors.length === 0 && allConfirmed && !tagError;
 
   async function fetchJson(url: string): Promise<unknown> {
     const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
@@ -238,7 +240,9 @@ export const SubmissionForm: React.FC = () => {
       `- 版本: \`${manifest.version}\` (${manifest.versionCode})`,
       `- 风险: ${manifest.risk.join(", ") || "无"}`
     ].join("\n");
-    window.open(issueUrl(title, body), "_blank");
+    const url = issueUrl(title, body);
+    if (!url) return;
+    window.open(url, "_blank");
   }
 
   return (
@@ -367,6 +371,10 @@ export const SubmissionForm: React.FC = () => {
             label="确认本人具有发布权限"
           />
         </div>
+
+        {!repoReady && (
+          <p className="text-caption">站点未配置数据仓坐标，提交入口暂不可用。</p>
+        )}
 
         <Button
           appearance="primary"
