@@ -113,7 +113,7 @@ pnpm market:build
 数据仓 `market/policy.json` 里另有这一组规则：
 
 - `reservedIds`：保留的插件 ID，用来挡住客户端模块名和通用词。
-- `bannedRepoIds` / `bannedUsers`：按仓库数字 ID 和作者登录名拉黑，命中的提交直接拒，拉黑的仓库构建也跳过；仓库用数字 ID 是因为改名、换主后名字会变。
+- `bannedRepoIds` / `bannedUsers`：按仓库数字 ID 和作者登录名拉黑，命中的提交直接拒；已收录的条目被拉黑后要先移除，否则构建校验不过。仓库用数字 ID 是因为改名、换主后名字会变。
 - `maxZipBytes` / `maxCoverBytes`：插件包与封面的大小上限，超了拒收。
 - `keepReleases`：站点上每个插件最多展示几个版本。
 - `repoUnreachableDays`：仓库连续失联满这么多天就标 stale 并开 issue 提醒，条目数据沿用上一版。
