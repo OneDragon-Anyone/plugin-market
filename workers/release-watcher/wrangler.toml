@@ -12,7 +12,7 @@ id = "b4c6cff483d046d490711144ece29b9e"
 
 [vars]
 INDEX_URL = "https://zzz-plugin-data.onedragon-anyone.top/api/v1/plugins.json"
-DATA_REPO = "OneDragon-Anyone/plugin-data"
+DATA_REPO = "OneDragon-Anyone/zzz-plugin-data"
 WORKFLOW = "build-market.yml"
 REF = "master"
 # 组织 App od-plugins-admin，私钥走 wrangler secret GITHUB_APP_PRIVATE_KEY

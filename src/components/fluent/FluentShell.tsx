@@ -25,7 +25,7 @@ import {
   ChevronRight20Regular
 } from "@fluentui/react-icons";
 import { withBase } from "@/lib/utils";
-import { siteConfig, brandSuffix } from "@/lib/site";
+import { siteConfig, brandSuffix, repoHomeUrl } from "@/lib/site";
 import { IslandStyleRendererContext } from "@/lib/fluent-ssr-context";
 import { win11Themes } from "@/theme/win11";
 import {
@@ -214,19 +214,21 @@ export const FluentShell: React.FC<FluentShellProps> = ({
                         aria-label={mode === "dark" ? "切换为浅色模式" : "切换为暗色模式"}
                       />
                     </Tooltip>
-                    <Tooltip content="访问 GitHub 仓库" relationship="label">
-                      <Button
-                        appearance="subtle"
-                        icon={<Open20Regular />}
-                        as="a"
-                        href={`https://github.com/${siteConfig.repoOwner}/${siteConfig.repoName}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        aria-label="访问 GitHub 仓库"
-                      >
-                        <span className="desktop-only">GitHub</span>
-                      </Button>
-                    </Tooltip>
+                    {repoHomeUrl() && (
+                      <Tooltip content="访问 GitHub 仓库" relationship="label">
+                        <Button
+                          appearance="subtle"
+                          icon={<Open20Regular />}
+                          as="a"
+                          href={repoHomeUrl()}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label="访问 GitHub 仓库"
+                        >
+                          <span className="desktop-only">GitHub</span>
+                        </Button>
+                      </Tooltip>
+                    )}
                   </div>
                 </header>
   
@@ -240,13 +242,11 @@ export const FluentShell: React.FC<FluentShellProps> = ({
                     <div className="flex gap-4">
                       <a href={withBase("/api-docs/")}>API</a>
                       <a href={withBase("/policy/")}>政策</a>
-                      <a
-                        href={`https://github.com/${siteConfig.repoOwner}/${siteConfig.repoName}`}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        GitHub
-                      </a>
+                      {repoHomeUrl() && (
+                        <a href={repoHomeUrl()} target="_blank" rel="noreferrer">
+                          GitHub
+                        </a>
+                      )}
                     </div>
                   </div>
                 </footer>

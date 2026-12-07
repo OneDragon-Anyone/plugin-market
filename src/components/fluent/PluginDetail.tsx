@@ -305,26 +305,28 @@ export const PluginDetail: React.FC<PluginDetailProps> = ({ plugin }) => {
 
             <Divider />
 
-            <div className="text-caption flex items-center justify-between gap-3">
-              <a
-                href={reportUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="text-secondary hover:underline"
-              >
-                举报该插件
-              </a>
-              {plugin.status === "suspended" && (
+            {reportUrl && (
+              <div className="text-caption flex items-center justify-between gap-3">
                 <a
-                  href={appealUrl}
+                  href={reportUrl}
                   target="_blank"
                   rel="noreferrer"
                   className="text-secondary hover:underline"
                 >
-                  作者申诉
+                  举报该插件
                 </a>
-              )}
-            </div>
+                {plugin.status === "suspended" && appealUrl && (
+                  <a
+                    href={appealUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-secondary hover:underline"
+                  >
+                    作者申诉
+                  </a>
+                )}
+              </div>
+            )}
           </section>
         </aside>
       </div>

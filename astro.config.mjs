@@ -38,9 +38,9 @@ export default defineConfig({
   ],
   vite: {
     define: {
-      // 数据仓坐标只用于拼 Issue 链接，工作流会传真实值；这里的默认值只服务本地开发
-      "import.meta.env.PUBLIC_GITHUB_OWNER": JSON.stringify(process.env.PUBLIC_GITHUB_OWNER ?? "OneDragon-Anyone"),
-      "import.meta.env.PUBLIC_GITHUB_REPO": JSON.stringify(process.env.PUBLIC_GITHUB_REPO ?? "plugin-data"),
+      // 仓库坐标由 CI 按调用仓注入，本地不设时为空
+      "import.meta.env.PUBLIC_GITHUB_OWNER": JSON.stringify(process.env.PUBLIC_GITHUB_OWNER ?? ""),
+      "import.meta.env.PUBLIC_GITHUB_REPO": JSON.stringify(process.env.PUBLIC_GITHUB_REPO ?? ""),
       // 值本身是一段 JSON 文本，再序列化一次才是合法的字符串字面量
       "import.meta.env.PUBLIC_MARKET_CONFIG": JSON.stringify(marketConfig)
     }
