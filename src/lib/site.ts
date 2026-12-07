@@ -2,7 +2,7 @@
  * 站点配置与 Issue 链接构造。
  *
  * 品牌名来自数据仓 policy.json 的 site 段，构建期由 astro.config 注入；
- * 数据仓坐标只用于拼 Issue 链接，由部署环境变量给出。
+ * 仓库坐标来自 CI 注入的环境变量，未注入时为空，引擎自身不带任何具体实例名。
  */
 
 import { resolveSite, type SiteConfig } from "./config";
@@ -34,8 +34,8 @@ export const siteConfig = {
    * 不用另配一项；改简称会让已存的主题与导航状态失效一次。
    */
   storagePrefix: brand.short.toLowerCase(),
-  repoOwner: env.PUBLIC_GITHUB_OWNER ?? "OneDragon-Anyone",
-  repoName: env.PUBLIC_GITHUB_REPO ?? "plugin-data"
+  repoOwner: env.PUBLIC_GITHUB_OWNER ?? "",
+  repoName: env.PUBLIC_GITHUB_REPO ?? ""
 };
 
 /** 标题后缀：简称 + 补充词，补充词留空时只留简称 */
