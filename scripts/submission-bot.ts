@@ -39,6 +39,8 @@ import { join } from "node:path";
 // ---- 入口：事件分发 ----
 
 const MAINTAINER_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+// 市场管理端的机器人代维护者发命令，GitHub 只把它算作 CONTRIBUTOR，光看关联等级会被当外部用户挡掉，按登录名单独放行
+const TRUSTED_BOT_LOGINS = new Set(["od-plugins-admin[bot]"]);
 // 收尾由 PR 关闭触发，pull_request 与 pull_request_target 都认。
 // 前者是默认选择（2026-12-02 起公开仓默认禁止 pull_request_target 启动工作流），
 // 后者留给另配了 Actions 策略放行的数据仓。市场被多个数据仓调用，两种都得支持。
@@ -192,7 +194,9 @@ async function main(): Promise<void> {
   } else if (eventName === "issue_comment" && event.action === "created") {
     const issue = event.issue as Issue;
     const body = String(event.comment.body ?? "").trim();
-    const byMaintainer = MAINTAINER_ASSOCIATIONS.has(event.comment.author_association);
+    const byMaintainer =
+      MAINTAINER_ASSOCIATIONS.has(event.comment.author_association) ||
+      TRUSTED_BOT_LOGINS.has(event.comment.user.login);
     const byAuthor = event.comment.user.login === issue.user.login;
     if (body === "/recheck" && issue.state === "open" && (byMaintainer || byAuthor)) {
       await handleIssue(ctx, issue, "recheck", byMaintainer);
