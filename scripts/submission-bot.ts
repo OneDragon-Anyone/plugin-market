@@ -94,14 +94,11 @@ async function handleSubmission(
       await ctx.comment(
         issue.number,
         [
-          "自动校验未通过：",
+          verdictLine(check, false),
           "",
           ...check.errors.map((error) => `- ${error}`),
           "",
-          "修复后在本 Issue 回复 `/recheck` 重新校验。" +
-            (policy.templateRepository
-              ? `插件模板和发布说明见 https://github.com/${policy.templateRepository} 。`
-              : "")
+          recheckAdvice(policy)
         ].join("\n")
       );
       // 已经开出去的 PR 还挂着上一次的结果，转成草稿，别被当成本次结论合并
@@ -109,7 +106,7 @@ async function handleSubmission(
       return;
     }
     await ctx.removeLabels(issue.number, ["rejected", "needs-review"]);
-    await openPullRequest(ctx, issue, { ...check, entry: check.entry, preview: check.preview });
+    await openPullRequest(ctx, issue, { ...check, entry: check.entry, preview: check.preview }, policy);
   });
 }
 
@@ -284,6 +281,30 @@ interface SubmissionCheck {
   preview?: string;
   /** 收录前那次安全扫描的结论；没跑起来是 null，跟着 notes 一起交给维护者 */
   scan?: ScanReport | null;
+  /** 本轮读到的插件 Release；读不到时为空，评论和 summary 就不标版本 */
+  version?: { tag: string; sha256?: string };
+}
+
+/** 评论与 summary 共用的版本标签，用来区分多次重跑各自扫的是哪个包 */
+function versionLabel(check: SubmissionCheck): string {
+  if (!check.version) return "";
+  const { tag, sha256 } = check.version;
+  return `校验版本 \`${tag}\`${sha256 ? `（附件 sha256 \`${sha256.slice(0, 8)}\`）` : ""}`;
+}
+
+/** 评论抬头：版本标签接校验结论，读不到版本时只留结论 */
+function verdictLine(check: SubmissionCheck, passed: boolean): string {
+  const verdict = passed ? "自动校验已通过：" : "自动校验未通过：";
+  const label = versionLabel(check);
+  return label ? `${label}，${verdict}` : verdict;
+}
+
+/** 校验后的操作引导：通过和未通过共用，措辞对两种结果都成立 */
+function recheckAdvice(policy: MarketPolicy): string {
+  const template = policy.templateRepository
+    ? `插件模板和发布说明见 https://github.com/${policy.templateRepository} 。`
+    : "";
+  return `后续在本 Issue 回复 \`/recheck\` 可重新校验最新的插件包。${template}`;
 }
 
 type ReadyCheck = Required<Pick<SubmissionCheck, "entry" | "preview">> & SubmissionCheck;
@@ -461,6 +482,8 @@ const SCAN_CATEGORIES: [string, string][] = [
  */
 async function writeStepSummary(issue: Issue, check: SubmissionCheck): Promise<void> {
   const summary = new StepSummary(`#${issue.number} ${issue.title}`);
+  const label = versionLabel(check);
+  if (label) summary.paragraph(label);
   if (check.errors.length > 0 || !check.entry || !check.preview) {
     summary.paragraph("**Check failed**").bullets(check.errors);
   } else {
@@ -546,8 +569,12 @@ async function checkSubmission(
 
   const release = await checkLatestRelease(repo.full_name, id, policy, workDir);
   errors.push(...release.errors);
+  // 版本从读到的 Release 取，下载过附件就带上 sha256；校验失败也要带出去，评论才标得出扫的是哪个包
+  const version = release.release
+    ? { tag: release.release.tag_name, sha256: release.check?.sha256 }
+    : undefined;
   // 到这里 ID 已经解出来了，失败也要带出去：这一轮没过，上一次开出去的 PR 还得有人提醒
-  if (errors.length > 0 || !release.release || !release.check || !release.zipPath) return { errors, notes, id };
+  if (errors.length > 0 || !release.release || !release.check || !release.zipPath) return { errors, notes, id, version };
 
   // 扫描结论只进评论，不进 errors：它说明这个包有什么问题，收录与否仍由自动校验和维护者决定
   const scan = await scanSubmission(workDir, release.zipPath, notes, policy);
@@ -577,7 +604,7 @@ async function checkSubmission(
     `| 不可变 Release | ${release.release.immutable ? "是" : "否"} |`,
     `| 标签 | ${tags.join(", ") || "无"} |`
   ].join("\n");
-  return { errors, notes, entry, preview, scan };
+  return { errors, notes, entry, preview, scan, version };
 }
 
 function base64(text: string): string {
@@ -585,18 +612,18 @@ function base64(text: string): string {
 }
 
 /** 校验通过后才调用：没有 PR 就开一条，已在审核中就按新内容更新，全程只碰 ctx 绑好的那个仓库 */
-async function openPullRequest(ctx: BotContext, issue: Issue, check: ReadyCheck): Promise<void> {
+async function openPullRequest(ctx: BotContext, issue: Issue, check: ReadyCheck, policy: MarketPolicy): Promise<void> {
   const entry = check.entry;
   // 一条分支上只会有一条开着的 PR；被关掉的不管，重跑会另开一条
   const existing = await openPullRequestOf(ctx, branchOf(entry.id));
   if (!existing) {
-    await createPullRequest(ctx, issue, check);
+    await createPullRequest(ctx, issue, check, policy);
     return;
   }
-  await refreshPullRequest(ctx, issue, check, existing);
+  await refreshPullRequest(ctx, issue, check, existing, policy);
 }
 
-async function createPullRequest(ctx: BotContext, issue: Issue, check: ReadyCheck): Promise<void> {
+async function createPullRequest(ctx: BotContext, issue: Issue, check: ReadyCheck, policy: MarketPolicy): Promise<void> {
   const entry = check.entry;
   const branch = branchOf(entry.id);
   await ensureBranch(ctx, branch);
@@ -627,9 +654,13 @@ async function createPullRequest(ctx: BotContext, issue: Issue, check: ReadyChec
   await ctx.addLabels(pr.number, ["submission"]);
   await ctx.addLabels(issue.number, ["pending"]);
   // 扫描结论跟着收录结论一起说，不另开 issue；命中了也不拦 PR
-  const commentIntro = `校验通过，已创建 PR #${pr.number}，等待维护者审核。合并后插件会在几分钟内出现在网站上。`;
-  const scanLines = scanSection(check.scan, scanBudget(commentIntro.length + 2));
-  await ctx.comment(issue.number, [commentIntro, ...(scanLines.length > 0 ? ["", ...scanLines] : [])].join("\n"));
+  const commentIntro = `${verdictLine(check, true)}\n已创建 PR #${pr.number}，等待维护者审核。合并后插件会在几分钟内出现在网站上。`;
+  const advice = recheckAdvice(policy);
+  const scanLines = scanSection(check.scan, scanBudget(commentIntro.length + advice.length + 4));
+  await ctx.comment(
+    issue.number,
+    [commentIntro, ...(scanLines.length > 0 ? ["", ...scanLines] : []), "", advice].join("\n")
+  );
 }
 
 /**
@@ -640,7 +671,8 @@ async function refreshPullRequest(
   ctx: BotContext,
   issue: Issue,
   check: ReadyCheck,
-  pr: PullRequest
+  pr: PullRequest,
+  policy: MarketPolicy
 ): Promise<void> {
   const entry: MarketSourceEntry = {
     ...check.entry,
@@ -667,11 +699,13 @@ async function refreshPullRequest(
   await markValidated(ctx, commit?.commit.sha ?? pr.head.sha);
   await ctx.addLabels(pr.number, ["submission"]);
   await ctx.addLabels(issue.number, ["pending"]);
-  const commentIntro = changed
-    ? `校验通过，PR #${pr.number} 内容已更新，等待维护者审核。`
-    : `校验通过，PR #${pr.number} 内容未变更，等待维护者审核。`;
-  const scanLines = scanSection(check.scan, scanBudget(commentIntro.length + 2));
-  await ctx.comment(issue.number, [commentIntro, ...(scanLines.length > 0 ? ["", ...scanLines] : [])].join("\n"));
+  const commentIntro = `${verdictLine(check, true)}\nPR #${pr.number} 内容${changed ? "已更新" : "未变更"}，等待维护者审核。合并后插件会在几分钟内出现在网站上。`;
+  const advice = recheckAdvice(policy);
+  const scanLines = scanSection(check.scan, scanBudget(commentIntro.length + advice.length + 4));
+  await ctx.comment(
+    issue.number,
+    [commentIntro, ...(scanLines.length > 0 ? ["", ...scanLines] : []), "", advice].join("\n")
+  );
 }
 
 /** 一个插件一条分支，重跑时也落在这一条上 */
