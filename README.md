@@ -15,7 +15,7 @@
 └── ci.yml                         # 本仓 CI：前端类型检查与空站点构建、worker 检查与测试
 scripts/                           # 构建、校验与机器人核心脚本 (TypeScript)
 src/                               # 插件市场前端页面 (Astro + React + Fluent UI)
-workers/release-watcher/           # Cloudflare Worker：每分钟比对索引，数据有变化就触发构建
+workers/release-watcher/           # Cloudflare Worker：每分钟比对索引，变化稳定一轮后再触发构建
 ```
 
 ## 本地开发与调试

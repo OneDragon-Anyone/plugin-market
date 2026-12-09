@@ -85,11 +85,16 @@ function repoFixture(repo: string, releases: ReleaseFixture[]) {
 
 function makeEnv(key = appKeyPem) {
   const store = new Map<string, string>();
+  const deleted: string[] = [];
   return {
     STATE: {
       get: async (key: string) => store.get(key) ?? null,
       put: async (key: string, value: string) => {
         store.set(key, value);
+      },
+      delete: async (key: string) => {
+        deleted.push(key);
+        store.delete(key);
       }
     },
     GH_TOKEN: "test-token",
@@ -100,7 +105,8 @@ function makeEnv(key = appKeyPem) {
     DATA_REPO: "one/data",
     WORKFLOW: "build-market.yml",
     REF: "master",
-    store
+    store,
+    deleted
   };
 }
 
@@ -166,7 +172,49 @@ describe("release watcher", () => {
     expect(seenKeys(env)).toEqual(["a/b"]);
   });
 
-  it("出现新 release 触发一次", async () => {
+  it("出现新 release 后稳定一轮再触发", async () => {
+    const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
+    const calls = mockFetch(fixtures);
+    const env = makeEnv();
+    await run(env);
+
+    fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
+    // 第一轮只记下待确认指纹，给发布后的二次编辑留出一轮
+    await run(env);
+    expect(calls.dispatch).toBe(0);
+
+    await run(env);
+    expect(calls.dispatch).toBe(1);
+  });
+
+  it("发布后的二次编辑合并成一次构建", async () => {
+    const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
+    const calls = mockFetch(fixtures);
+    const env = makeEnv();
+    await run(env);
+
+    // 作者发布 v2
+    fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
+    await run(env);
+    expect(calls.dispatch).toBe(0);
+
+    // 几十秒后又编辑了 release 说明，指纹再变
+    fixtures["a/b"] = repoFixture("a/b", [
+      { tag: "v2", updatedAt: "2026-01-02T00:00:00Z" },
+      { tag: "v1" }
+    ]);
+    await run(env);
+    expect(calls.dispatch).toBe(0);
+
+    // 指纹稳定下来，只为最终状态构建一次
+    await run(env);
+    expect(calls.dispatch).toBe(1);
+
+    await run(env);
+    expect(calls.dispatch).toBe(1);
+  });
+
+  it("待确认期间变化自己消失就不派发", async () => {
     const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
     const calls = mockFetch(fixtures);
     const env = makeEnv();
@@ -174,7 +222,13 @@ describe("release watcher", () => {
 
     fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
     await run(env);
-    expect(calls.dispatch).toBe(1);
+    expect(env.store.has("pending-fingerprints-v1")).toBe(true);
+
+    // 又改回去，等于什么都没发生
+    fixtures["a/b"] = repoFixture("a/b", [{ tag: "v1" }]);
+    await run(env);
+    expect(calls.dispatch).toBe(0);
+    expect(env.store.has("pending-fingerprints-v1")).toBe(false);
   });
 
   it("用 App 安装令牌派发，不落到 PAT 身份", async () => {
@@ -184,6 +238,9 @@ describe("release watcher", () => {
     await run(env);
 
     fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
+    await run(env);
+    // 待确认那一轮不派发，也不换令牌
+    expect(calls.token).toBe(0);
     await run(env);
     expect(calls.dispatch).toBe(1);
     expect(calls.token).toBe(1);
@@ -198,6 +255,7 @@ describe("release watcher", () => {
 
     fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
     await run(env);
+    await run(env);
     expect(calls.dispatch).toBe(1);
     expect(calls.auth).toBe("bearer app-token");
   });
@@ -211,6 +269,16 @@ describe("release watcher", () => {
     expect(calls.dispatch).toBe(0);
   });
 
+  it("没有待确认变化时不删 KV", async () => {
+    const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
+    mockFetch(fixtures);
+    const env = makeEnv();
+    await run(env);
+    await run(env);
+
+    expect(env.deleted).toEqual([]);
+  });
+
   it("同 tag 换了附件也触发", async () => {
     const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1", assetId: "old" }]) };
     const calls = mockFetch(fixtures);
@@ -218,6 +286,7 @@ describe("release watcher", () => {
     await run(env);
 
     fixtures["a/b"] = repoFixture("a/b", [{ tag: "v1", assetId: "new" }]);
+    await run(env);
     await run(env);
     expect(calls.dispatch).toBe(1);
   });
@@ -229,6 +298,7 @@ describe("release watcher", () => {
     await run(env);
 
     fixtures["a/b"] = repoFixture("a/b", [{ tag: "v1", updatedAt: "2026-01-02T00:00:00Z" }]);
+    await run(env);
     await run(env);
     expect(calls.dispatch).toBe(1);
   });
@@ -242,6 +312,7 @@ describe("release watcher", () => {
     await run(env);
 
     fixtures["a/b"] = repoFixture("a/b", [{ tag: "v1", assetId: "a" }]);
+    await run(env);
     await run(env);
     expect(calls.dispatch).toBe(1);
   });
@@ -280,9 +351,13 @@ describe("release watcher", () => {
     const before = env.store.get("fingerprints-v1");
 
     fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
+    // 先进入待确认，再让派发失败
+    await run(env);
     status.value = 500;
     await expect(run(env)).rejects.toThrow("触发构建失败");
     expect(env.store.get("fingerprints-v1")).toBe(before);
+    // 待确认指纹还在，下一分钟同一份指纹会重试
+    expect(env.store.has("pending-fingerprints-v1")).toBe(true);
 
     status.value = 204;
     await run(env);
@@ -297,6 +372,7 @@ describe("release watcher", () => {
 
     fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
     await run(env);
+    await run(env);
     expect(calls.dispatch).toBe(2);
     expect(calls.auth).toBe("bearer app-token");
     expect(calls.methods).toEqual(["POST", "POST"]);
@@ -310,6 +386,7 @@ describe("release watcher", () => {
     await run(env);
 
     fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
+    await run(env);
     await expect(run(env)).rejects.toThrow("非预期主机");
     expect(calls.dispatch).toBe(1);
   });

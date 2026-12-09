@@ -1,4 +1,7 @@
-/** 插件数据变更探测器：每分钟比对一次构建读到的上游数据，任何变化都触发一次市场构建。 */
+/**
+ * 插件数据变更探测器：每分钟比对一次构建读到的上游数据。
+ * 变化要稳定一分钟才触发构建：发布后几十秒内常有二次编辑，等一轮能把两次变化并成一次。
+ */
 
 interface Env {
   /** 每个仓库一份数据指纹，只用于防重复触发，不参与收录判断 */
@@ -24,6 +27,8 @@ interface Env {
 type Seen = Record<string, string>;
 
 const STATE_KEY = "fingerprints-v1";
+/** 上一轮看到的指纹：连续两轮相同才派发，避免发布后的快速二次编辑各触发一次 */
+const PENDING_KEY = "pending-fingerprints-v1";
 const API = "https://api.github.com";
 /** 与构建的取数窗口保持一致，超过窗口的变化交给整点构建 */
 const RELEASE_WINDOW = 50;
@@ -88,22 +93,34 @@ export default {
     const repos = await loadRepos(env.INDEX_URL);
     const seen = await loadSeen(env.STATE);
     const found = await loadFingerprints(repos, env.GH_TOKEN);
+    const pending = await loadPending(env.STATE);
 
     // 首次运行只建立基线，不触发
     if (Object.keys(seen).length === 0) {
       await saveSeen(env.STATE, found, {});
+      if (pending) await env.STATE.delete(PENDING_KEY);
       return;
     }
 
     // 新出现的仓库（新收录、改名）是 push 或整点构建的结果，只登记不再触发
     if (!hasChanges(found, seen)) {
       if (Object.keys(found).some((repo) => !(repo in seen))) await saveSeen(env.STATE, found, seen);
+      // 变化在确认期间自己消失了（比如作者又改回去），待确认指纹跟着作废
+      if (pending) await env.STATE.delete(PENDING_KEY);
+      return;
+    }
+
+    // 第一轮看到变化先按兵不动：release 发布后几十秒内常会被再编辑一次，
+    // 等下一轮指纹仍然相同再派发，两次变化只建一次
+    if (!sameFingerprints(found, pending)) {
+      await savePending(env.STATE, found);
       return;
     }
 
     await dispatchBuild(env);
-    // 触发成功后才记账；失败时异常抛出，下一分钟自动重试
+    // 触发成功后才记账；失败时异常抛出，待确认指纹保留，下一分钟自动重试
     await saveSeen(env.STATE, found, seen);
+    await env.STATE.delete(PENDING_KEY);
   },
 } satisfies ExportedHandler<Env>;
 
@@ -214,6 +231,28 @@ function hasChanges(found: Seen, seen: Seen): boolean {
 
 async function saveSeen(kv: KVNamespace, found: Seen, seen: Seen): Promise<void> {
   await kv.put(STATE_KEY, JSON.stringify({ ...seen, ...found }));
+}
+
+async function loadPending(kv: KVNamespace): Promise<Seen | null> {
+  const raw = await kv.get(PENDING_KEY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as Seen;
+  } catch {
+    return null;
+  }
+}
+
+async function savePending(kv: KVNamespace, found: Seen): Promise<void> {
+  await kv.put(PENDING_KEY, JSON.stringify(found));
+}
+
+/** 两份指纹是否完全一致：仓库集合相同，每个仓库的指纹也相同 */
+function sameFingerprints(a: Seen, b: Seen | null): boolean {
+  if (!b) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((repo) => Object.prototype.hasOwnProperty.call(b, repo) && b[repo] === a[repo]);
 }
 
 /** 仓库改名后 GitHub 会对旧名字回 301，指向 /repositories/<id>；这里要手动跟，不能让 fetch 自己跟 */
