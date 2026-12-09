@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
- * 站点品牌来自调用方数据仓的 policy.json：同一个引擎被多个数据仓调用，
+ * 站点品牌来自数据仓的 policy.json：同一个引擎被多个数据仓调用，
  * 构建出的是各自的站点，所以这些值不能写在这里。
  * 读不到（本地只跑前端、CI 空构建）就注入空对象，前端回退中性默认值。
  */
