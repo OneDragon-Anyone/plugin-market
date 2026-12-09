@@ -34,7 +34,7 @@ interface ScanOptions {
   /** 只跑这几类，不给就全跑 */
   checks?: ScanCheck[];
   /** 客户端环境里已经装好的 import 名，不当作第三方依赖 */
-  clientPackages?: string[];
+  clientModules?: string[];
   /** 市场上已收录的插件 id，插件之间互相 import 不算第三方依赖 */
   knownPlugins?: string[];
 }
@@ -43,7 +43,7 @@ interface ScanOptions {
 export async function scanZip(zipPath: string, options: ScanOptions = {}): Promise<ScanReport> {
   const args = ["--zip", zipPath];
   if (options.checks?.length) args.push("--checks", options.checks.join(","));
-  if (options.clientPackages?.length) args.push("--client-packages", options.clientPackages.join(","));
+  if (options.clientModules?.length) args.push("--client-modules", options.clientModules.join(","));
   if (options.knownPlugins?.length) args.push("--known-plugins", options.knownPlugins.join(","));
   const run = await runPython(scannerPath, args);
   const line = run.stdout.trim().split("\n").pop() ?? "";

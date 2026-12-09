@@ -16,11 +16,11 @@ import {
 import { dispatchBuild, mergedBuildLink } from "./lib/build-run";
 import { formatSize } from "./lib/format";
 import { readPolicy, formatEntry } from "./lib/market";
-import { pluginsDir } from "./lib/paths";
+import { lockDir, pluginsDir } from "./lib/paths";
 import { errorMessage, run, withTempDir } from "./lib/runtime";
 import { StepSummary } from "./lib/summary";
 import { checkLatestRelease } from "./lib/validator";
-import { loadClientPackages } from "./scan/client_packages";
+import { loadClientModules } from "./scan/client_modules";
 import { describeScan, findingLines, scanZip, type ScanCheck, type ScanReport } from "./scan/client";
 import {
   ID_PATTERN,
@@ -31,7 +31,6 @@ import {
   type MarketPolicy,
   type MarketSourceEntry
 } from "@/lib/types";
-import { resolveClient } from "@/lib/config";
 import { existsSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -409,26 +408,22 @@ async function findPackageManifest(
 
 /**
  * 收录前对安装包做一次完整扫描，各类规则都跑。
- * 客户端包清单取不到就只跳过依赖这一类——那时候所有自带包都会被当成第三方，
+ * 客户端模块清单缺失就只跳过依赖这一类——那时候所有自带包都会被当成第三方，
  * 报出来全是噪音；静态扫描和恶意特征扫描照查，不依赖那份清单。
  */
 async function scanSubmission(
-  workDir: string,
   zipPath: string,
-  notes: string[],
-  policy: MarketPolicy
+  notes: string[]
 ): Promise<ScanReport | null> {
-  const client = resolveClient(policy.client);
-  const scanned = client ? await loadClientPackages(client, workDir, () => {}) : { modules: [], fromLock: false };
+  const scanned = await loadClientModules(lockDir);
   const checks: ScanCheck[] = ["static", "package", "malware"];
-  if (scanned.fromLock) checks.unshift("dependency");
-  else if (!client) notes.push("数据仓没给客户端配依赖锁文件，这次没查第三方依赖，其余检查照做了。");
-  else notes.push("客户端自带包清单没取到，这次没查第三方依赖，其余检查照做了。");
+  if (scanned.available) checks.unshift("dependency");
+  else notes.push("lock 分支里还没有客户端模块清单，这次没查第三方依赖，其余检查照做了。");
   const knownPlugins = (await readdir(pluginsDir).catch(() => [] as string[]))
     .filter((file) => file.endsWith(".json"))
     .map((file) => file.slice(0, -".json".length));
   try {
-    return await scanZip(zipPath, { checks, clientPackages: scanned.modules, knownPlugins });
+    return await scanZip(zipPath, { checks, clientModules: scanned.modules, knownPlugins });
   } catch (error) {
     notes.push(`安全扫描没跑起来（${errorMessage(error).slice(0, 160)}），合并前请自己看一下源码。`);
     return null;
@@ -519,7 +514,7 @@ async function writeStepSummary(issue: Issue, check: SubmissionCheck): Promise<v
 
 /**
  * 校验一条收录申请。
- * 只读 GitHub 和本地数据仓，除了在临时目录里下载附件、写一份客户端包清单快照，不写任何东西：
+ * 只读 GitHub 和本地数据仓，除了在临时目录里下载附件，不写任何东西：
  * 通过就返回待提交的条目、预览表格和扫描结论，不通过就把原因堆进 errors。发 PR、打标签那些是调用方的事。
  * 扫描结论不参与这个判定 —— 它只写进评论给维护者看，拦不拦由人决定。
  */
@@ -581,7 +576,7 @@ async function checkSubmission(
   if (errors.length > 0 || !release.release || !release.check || !release.zipPath) return { errors, notes, id, version };
 
   // 扫描结论只进评论，不进 errors：它说明这个包有什么问题，收录与否仍由自动校验和维护者决定
-  const scan = await scanSubmission(workDir, release.zipPath, notes, policy);
+  const scan = await scanSubmission(release.zipPath, notes);
 
   const zipManifest = release.check.result.manifest;
   const entry: MarketSourceEntry = {

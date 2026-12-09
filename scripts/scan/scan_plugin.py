@@ -147,7 +147,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Scan a plugin release ZIP without executing its code.")
     parser.add_argument("--zip", required=True, help="Path to the release <id>.zip")
     parser.add_argument(
-        "--client-packages",
+        "--client-modules",
         default="",
         help="Comma separated import names already installed by the client program; not third-party dependencies",
     )
@@ -168,7 +168,7 @@ def main() -> None:
         print(json.dumps({"error": f"file not found: {path}"}))
         return
     plugin_roots = {item.strip() for item in args.known_plugins.split(",") if item.strip()}
-    client_roots = {item.strip() for item in args.client_packages.split(",") if item.strip()}
+    client_roots = {item.strip() for item in args.client_modules.split(",") if item.strip()}
     checks = {item.strip() for item in args.checks.split(",") if item.strip()}
     try:
         report = scan_zip(str(path), plugin_roots, client_roots, checks)

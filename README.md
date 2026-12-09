@@ -8,13 +8,14 @@
 
 ```text
 .github/workflows/
-├── reusable-build-market.yml      # 市场构建：自动抓取 Release 并生成静态 API 与网页
-├── reusable-review-submission.yml # 提交审核：处理提交 Issue、校验包规范并自动提 PR
-├── reusable-validate-market.yml   # 市场验证：检查数据仓条目与 policy
+├── reusable-build-market.yml      # 市场构建
+├── reusable-review-submission.yml # 提交审核
+├── reusable-validate-market.yml   # 市场验证
+├── reusable-export-modules.yml    # 导出模块
 └── ci.yml                         # 本仓 CI：前端类型检查与空站点构建、worker 检查与测试
-scripts/                          # 构建、校验与机器人核心脚本 (TypeScript)
-src/                              # 插件市场前端页面 (Astro + React + Fluent UI)
-workers/release-watcher/          # Cloudflare Worker：每分钟比对索引，数据有变化就触发构建
+scripts/                           # 构建、校验与机器人核心脚本 (TypeScript)
+src/                               # 插件市场前端页面 (Astro + React + Fluent UI)
+workers/release-watcher/           # Cloudflare Worker：每分钟比对索引，数据有变化就触发构建
 ```
 
 ## 本地开发与调试
@@ -56,7 +57,7 @@ pnpm market:build
 - 取数只走 GraphQL，20 个仓库一批；整批超时退避重试一次，仍失败或个别查不到时逐仓库单查。
 - 已收录版本只核对附件摘要，新版本才下载校验，并发 3。
 - readme 按 `primary.commit` 缓存在数据仓 lock 分支的 `readme/<id>.html`，缓存原始 HTML，进页面前清洗，规则改动即时生效。
-- lock 分支只放 `sources.lock.json`、`covers/`、`readme/`，站点构建成功后才提交。
+- lock 分支放 `sources.lock.json`、`covers/`、`readme/` 与 `client-modules.json`；前三个在站点构建成功后才提交，清单由导出模块工作流单独提交。
 
 ### 索引镜像
 
@@ -66,18 +67,28 @@ pnpm market:build
 
 ## 数据仓集成
 
-### 工作流的接口
+### 可复用工作流
 
-数据仓调用市场构建、提交审核、市场验证三个可复用工作流，相关配置如下：
+#### 工作流的分工
+
+- 市场构建：抓取已收录插件的 Release，生成索引与站点。
+- 提交审核：校验提交 Issue 里的插件包，通过自动开收录 PR，失败回原因。收录 PR 合并或关闭后回结果评论。
+- 市场验证：检查数据仓条目与 policy。
+- 导出模块：把客户端能 import 的顶层模块名整理成清单，提交到数据仓 `lock` 分支，供审核扫描依赖。
+
+#### 工作流的接口
+
+数据仓调用市场构建、提交审核、市场验证、导出模块四个可复用工作流，相关配置如下：
 
 - 市场仓：仓库和版本取自 `uses`，换版本改 `@` 后的 tag 或分支。流水线与市场验证脚本均取自该版本。
 - 工具仓：`tools_repository` 必填；`tools_ref` 选填，可填 tag 或分支，不填时取该仓版本号最大的 tag。插件包校验用该版本下的脚本。
+- 客户端：`client_repository` 必填，`client_ref` 选填，留空取该仓默认分支；`client_dependency_files` 选填，逗号分隔，留空取 `pyproject.toml,uv.lock`，清单会提交到数据仓的 `lock` 分支。
 - 站点：`site_url` 选填，不填时取 GitHub Pages 的域名；`site_base_path` 选填，不填时取 `/<仓库名>`。
 - 索引镜像：`CNB_TOKEN` 选填，不填则跳过镜像。
 
 ### 实例配置
 
-站点品牌、客户端依赖与模板仓三块配置写在数据仓 `market/policy.json`，全部可选：
+站点品牌与模板仓两块配置写在数据仓 `market/policy.json`，全部可选：
 
 ```json
 {
@@ -88,10 +99,6 @@ pnpm market:build
     "subtitle": "Plugins",
     "description": "发现、安装与提交 ZZZ OneDragon 插件。"
   },
-  "client": {
-    "lockUrls": ["https://raw.githubusercontent.com/OneDragon-Anything/ZenlessZoneZero-OneDragon/main/uv.lock"],
-    "moduleRoots": ["one_dragon", "one_dragon_qt", "zzz_od"]
-  },
   "templateRepository": "OneDragon-Anyone/plugin-template"
 }
 ```
@@ -100,13 +107,17 @@ pnpm market:build
 - `site.name`：只出现在页脚。
 - `site.description`：全站默认 meta description，首页用它，其余页各有自己的；只在搜索结果和分享预览里出现。
 - 存储键前缀由 `site.short` 小写派生，不用配；改简称会让已存主题和导航状态失效一次。
-- `client.lockUrls`：依赖锁文件的 raw 直链，别用 blob 网页地址（返回 HTML，解析不出包名）；按 uv.lock 的 `name = "..."` 行解析，可填多份合并成一份白名单。
-- `client.moduleRoots`：客户端自身代码的顶层包名，锁文件只覆盖 pip 包，不列出来，插件 import 会被当成第三方依赖报出。
 - `templateRepository`：模板仓 `owner/name`，作者提交后校验没通过时，机器人把它附在 Issue 错误清单末尾，不配就不附。
 
-不配也能跑：品牌用中性默认值，依赖扫描跳过并在结论里注明，其余照跑。
+不配也能跑：品牌用中性默认值，其余照跑；lock 分支里还没有客户端模块清单时依赖扫描跳过并注明。
 
 前端构建直接读这份 policy；本地只跑前端时读不到，用默认品牌。
+
+### 客户端模块清单
+
+依赖扫描的白名单是环境事实：按客户端默认分支的依赖声明装一遍运行时依赖，导出解释器实际能 import 的顶层模块名。清单由本仓的 `reusable-export-modules` 工作流产出，提交到数据仓 `lock` 分支；机器人检出后直接读这份文件，清单缺失时依赖扫描整体跳过。
+
+不从依赖清单推导：发行名和 import 名对不上（pywin32 → win32crypt），映射表漏一条就误判，`top_level.txt` 也只覆盖一部分。导出的是环境事实，不经过推导也就不会漏；客户端自身源码不在 site-packages 下，按 src 目录名一并收进清单。客户端仓库不用改。
 
 ### 收录规则
 
