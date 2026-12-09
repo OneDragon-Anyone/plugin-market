@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       tools_repository:
-        description: 工具仓的仓库坐标，由调用方指定
+        description: 工具仓的仓库坐标，由数据仓指定
         type: string
         required: true
       tools_ref:
@@ -14,7 +14,7 @@ on:
 
 jobs:
   validate:
-    # 与文件名、脚本名的干名一致；页面标题是「调用方 job 名 / 这个名字」
+    # 与文件名、脚本名的干名一致；页面标题是「数据仓 job 名 / 这个名字」
     name: validate-market
     runs-on: ubuntu-latest
     steps:
@@ -25,7 +25,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # 坐标与提交都取自这个 workflow 文件本身：调用方 uses 指向哪个仓、哪个 ref，这里就检出哪个，
+      # 坐标与提交都取自这个 workflow 文件本身：数据仓 uses 指向哪个仓、哪个 ref，这里就检出哪个，
       # 不用把市场仓写成参数
       - name: Checkout market
         uses: actions/checkout@v6
@@ -45,7 +45,7 @@ jobs:
           REPO=$(printf '%s' "$REPO" | tr -d '[:space:]')
           REF=$(printf '%s' "$REF" | tr -d '[:space:]')
           if [ -z "$REPO" ]; then
-            echo "::error::调用方没有指定工具仓坐标"
+            echo "::error::数据仓没有指定工具仓坐标"
             exit 1
           fi
           if [ -n "$REF" ]; then

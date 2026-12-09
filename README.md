@@ -2,16 +2,16 @@
 
 市场仓提供流程与代码：审核机器人校验提交并提 PR，构建抓取插件 Release、产出索引与页面并镜像到 CNB。插件配置与索引产物在数据仓，插件包的校验与打包由工具仓负责。
 
-本仓不绑定具体项目，同一份引擎被多个数据仓调用、各建各站；品牌由调用方声明，代码只留中性默认值。
+本仓不绑定具体项目，同一份引擎被多个数据仓调用、各建各站；品牌由数据仓声明，代码只留中性默认值。
 
 ## 目录结构
 
 ```text
 .github/workflows/
-├── reusable-build-market.yml     # 索引构建：自动抓取 Release 并生成静态 API 与网页
-├── reusable-submission-bot.yml   # 提交审核：处理提交 Issue、校验包规范并自动提 PR
-├── reusable-validate-market.yml  # 规则校验：检查数据仓条目与 policy
-└── ci.yml                        # 本仓 CI：前端类型检查与空站点构建、worker 检查与测试
+├── reusable-build-market.yml      # 市场构建：自动抓取 Release 并生成静态 API 与网页
+├── reusable-review-submission.yml # 提交审核：处理提交 Issue、校验包规范并自动提 PR
+├── reusable-validate-market.yml   # 市场验证：检查数据仓条目与 policy
+└── ci.yml                         # 本仓 CI：前端类型检查与空站点构建、worker 检查与测试
 scripts/                          # 构建、校验与机器人核心脚本 (TypeScript)
 src/                              # 插件市场前端页面 (Astro + React + Fluent UI)
 workers/release-watcher/          # Cloudflare Worker：每分钟比对索引，数据有变化就触发构建
@@ -68,9 +68,9 @@ pnpm market:build
 
 ### 工作流的接口
 
-数据仓调用索引构建、提交审核、规则校验三个可复用工作流，相关配置如下：
+数据仓调用市场构建、提交审核、市场验证三个可复用工作流，相关配置如下：
 
-- 市场仓：仓库和版本取自 `uses`，换版本改 `@` 后的 tag 或分支。流水线与规则校验脚本均取自该版本。
+- 市场仓：仓库和版本取自 `uses`，换版本改 `@` 后的 tag 或分支。流水线与市场验证脚本均取自该版本。
 - 工具仓：`tools_repository` 必填；`tools_ref` 选填，可填 tag 或分支，不填时取该仓版本号最大的 tag。插件包校验用该版本下的脚本。
 - 站点：`site_url` 选填，不填时取 GitHub Pages 的域名；`site_base_path` 选填，不填时取 `/<仓库名>`。
 - 索引镜像：`CNB_TOKEN` 选填，不填则跳过镜像。
