@@ -211,6 +211,7 @@ jobs:
             --dependency-files "$CLIENT_DEPENDENCY_FILES"
 
       - name: Commit lock branch
+        id: commit
         if: steps.deps.outputs.changed == 'true'
         shell: bash
         run: |
@@ -233,6 +234,7 @@ jobs:
           }
           if ! update_list; then
             echo "清单没变，不提交"
+            echo "result=unchanged" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! git push origin lock; then
@@ -241,10 +243,46 @@ jobs:
             git reset --hard FETCH_HEAD
             if ! update_list; then
               echo "清单没变，不提交"
+              echo "result=unchanged" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             git push origin lock
           fi
+          echo "result=pushed" >> "$GITHUB_OUTPUT"
+
+      # 运行摘要在最后统一写：跳过、刷新、失败都能一眼看到这轮做了什么
+      - name: Write summary
+        if: always()
+        shell: bash
+        env:
+          CLIENT_REF: ${{ steps.client.outputs.ref }}
+          DEPS_OUTCOME: ${{ steps.deps.outcome }}
+          DEPS_CHANGED: ${{ steps.deps.outputs.changed }}
+          COMMIT_OUTCOME: ${{ steps.commit.outcome }}
+          COMMIT_RESULT: ${{ steps.commit.outputs.result }}
+        run: |
+          ref=${CLIENT_REF:-未解析}
+          deps=${CLIENT_DEPENDENCY_FILES:-pyproject.toml,uv.lock}
+          {
+            echo "## 导出模块"
+            echo
+            echo "- 客户端：\`$CLIENT_REPO@$ref\`"
+            echo "- 依赖文件：\`$deps\`"
+            if [ "$DEPS_OUTCOME" = "success" ] && [ "$DEPS_CHANGED" != "true" ]; then
+              echo "- 结果：依赖文件与上一份清单一致，跳过导出"
+            elif [ ! -f build/client-modules.json ]; then
+              echo "- 结果：刷新失败，依赖扫描继续用上一份清单"
+            else
+              count=$(python3 -c "import json;print(len(json.load(open('build/client-modules.json'))['modules']))")
+              if [ "$COMMIT_OUTCOME" != "success" ]; then
+                echo "- 结果：清单已刷新，共 $count 个模块，提交 lock 分支失败"
+              elif [ "$COMMIT_RESULT" = "pushed" ]; then
+                echo "- 结果：清单已刷新，共 $count 个模块，已提交到 lock 分支"
+              else
+                echo "- 结果：清单已刷新，共 $count 个模块，内容与上一份一致，未提交"
+              fi
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Warn when refresh fails
         if: failure()
