@@ -85,6 +85,7 @@ function repoFixture(repo: string, releases: ReleaseFixture[]) {
 
 function makeEnv(key = appKeyPem) {
   const store = new Map<string, string>();
+  const deleted: string[] = [];
   return {
     STATE: {
       get: async (key: string) => store.get(key) ?? null,
@@ -92,6 +93,7 @@ function makeEnv(key = appKeyPem) {
         store.set(key, value);
       },
       delete: async (key: string) => {
+        deleted.push(key);
         store.delete(key);
       }
     },
@@ -103,7 +105,8 @@ function makeEnv(key = appKeyPem) {
     DATA_REPO: "one/data",
     WORKFLOW: "build-market.yml",
     REF: "master",
-    store
+    store,
+    deleted
   };
 }
 
@@ -264,6 +267,16 @@ describe("release watcher", () => {
     await run(env);
 
     expect(calls.dispatch).toBe(0);
+  });
+
+  it("没有待确认变化时不删 KV", async () => {
+    const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
+    mockFetch(fixtures);
+    const env = makeEnv();
+    await run(env);
+    await run(env);
+
+    expect(env.deleted).toEqual([]);
   });
 
   it("同 tag 换了附件也触发", async () => {

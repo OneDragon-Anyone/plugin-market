@@ -93,11 +93,12 @@ export default {
     const repos = await loadRepos(env.INDEX_URL);
     const seen = await loadSeen(env.STATE);
     const found = await loadFingerprints(repos, env.GH_TOKEN);
+    const pending = await loadPending(env.STATE);
 
     // 首次运行只建立基线，不触发
     if (Object.keys(seen).length === 0) {
       await saveSeen(env.STATE, found, {});
-      await env.STATE.delete(PENDING_KEY);
+      if (pending) await env.STATE.delete(PENDING_KEY);
       return;
     }
 
@@ -105,13 +106,12 @@ export default {
     if (!hasChanges(found, seen)) {
       if (Object.keys(found).some((repo) => !(repo in seen))) await saveSeen(env.STATE, found, seen);
       // 变化在确认期间自己消失了（比如作者又改回去），待确认指纹跟着作废
-      await env.STATE.delete(PENDING_KEY);
+      if (pending) await env.STATE.delete(PENDING_KEY);
       return;
     }
 
     // 第一轮看到变化先按兵不动：release 发布后几十秒内常会被再编辑一次，
     // 等下一轮指纹仍然相同再派发，两次变化只建一次
-    const pending = await loadPending(env.STATE);
     if (!sameFingerprints(found, pending)) {
       await savePending(env.STATE, found);
       return;
