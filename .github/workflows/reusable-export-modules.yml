@@ -111,7 +111,9 @@ jobs:
           # 2>$null 同前：gh 往 stderr 写 404 会被 Stop 模式当成致命错误
           $raw = gh api "repos/$env:GITHUB_REPOSITORY/contents/client-modules.json?ref=lock" `
             -H "Accept: application/vnd.github.raw" 2>$null
-          if ($LASTEXITCODE -eq 0 -and $raw) {
+          $apiExitCode = $LASTEXITCODE
+          $global:LASTEXITCODE = 0
+          if ($apiExitCode -eq 0 -and $raw) {
             try {
               $previous = ($raw -join "`n") | ConvertFrom-Json
               if ($previous.dependencies) {
