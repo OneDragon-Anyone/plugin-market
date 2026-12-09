@@ -10,12 +10,14 @@
 
     uv sync --frozen --no-dev
     .venv\\Scripts\\python.exe scripts\\scan\\export_client_modules.py \\
-        --output build/client-modules.json --source "owner/repo@main"
+        --output build/client-modules.json --source "owner/repo@main" \\
+        --dependency-root .client --dependency-files pyproject.toml,uv.lock
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -98,15 +100,34 @@ def main() -> int:
         default="",
         help="逗号分隔的客户端源码包名，不在 site-packages 里，由调用方提供",
     )
+    parser.add_argument(
+        "--dependency-root",
+        default="",
+        help="依赖文件所在根目录，与 --dependency-files 配合，相对路径按当前目录解析",
+    )
+    parser.add_argument(
+        "--dependency-files",
+        default="",
+        help="逗号分隔的依赖文件相对路径，哈希写进清单供下次判断是否需要刷新",
+    )
     args = parser.parse_args()
 
     extra_roots = {item.strip() for item in args.extra_roots.split(",") if item.strip()}
     modules = collect(extra_roots)
-    # 不写生成时间：内容没变时文件就该逐字节一致，定时任务靠文件哈希判断要不要发布
+    dependency_hashes: dict[str, str] = {}
+    root = Path(args.dependency_root) if args.dependency_root else Path()
+    for item in args.dependency_files.split(","):
+        rel = item.strip()
+        if not rel:
+            continue
+        dependency_hashes[rel] = hashlib.sha256((root / rel).read_bytes()).hexdigest()
+    # 不写生成时间：内容没变时文件就该逐字节一致，定时任务靠文件哈希判断要不要发布。
+    # dependencies 记下这轮用的依赖文件哈希，工作流下次先比它，没变就整段跳过。
     payload = {
         "source": args.source,
         "python": platform.python_version(),
         "platform": sys.platform,
+        "dependencies": dependency_hashes,
         "modules": modules,
     }
 
