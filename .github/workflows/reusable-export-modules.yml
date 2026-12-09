@@ -264,7 +264,7 @@ jobs:
           ref=${CLIENT_REF:-未解析}
           deps=${CLIENT_DEPENDENCY_FILES:-pyproject.toml,uv.lock}
           {
-            echo "## 导出模块"
+            echo "## 模块导出"
             echo
             echo "- 客户端：\`$CLIENT_REPO@$ref\`"
             echo "- 依赖文件：\`$deps\`"
