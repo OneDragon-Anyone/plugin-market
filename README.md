@@ -11,7 +11,7 @@
 ├── reusable-build-market.yml      # 市场构建
 ├── reusable-review-submission.yml # 提交审核
 ├── reusable-validate-market.yml   # 市场验证
-├── reusable-export-modules.yml    # 导出模块
+├── reusable-export-modules.yml    # 模块导出
 └── ci.yml                         # 本仓 CI：前端类型检查与空站点构建、worker 检查与测试
 scripts/                           # 构建、校验与机器人核心脚本 (TypeScript)
 src/                               # 插件市场前端页面 (Astro + React + Fluent UI)
@@ -57,7 +57,7 @@ pnpm market:build
 - 取数只走 GraphQL，20 个仓库一批；整批超时退避重试一次，仍失败或个别查不到时逐仓库单查。
 - 已收录版本只核对附件摘要，新版本才下载校验，并发 3。
 - readme 按 `primary.commit` 缓存在数据仓 lock 分支的 `readme/<id>.html`，缓存原始 HTML，进页面前清洗，规则改动即时生效。
-- lock 分支放 `sources.lock.json`、`covers/`、`readme/` 与 `client-modules.json`；前三个在站点构建成功后才提交，清单由导出模块工作流单独提交。
+- lock 分支放 `sources.lock.json`、`covers/`、`readme/` 与 `client-modules.json`；前三个在站点构建成功后才提交，清单由模块导出工作流单独提交。
 
 ### 索引镜像
 
@@ -74,11 +74,11 @@ pnpm market:build
 - 市场构建：抓取已收录插件的 Release，生成索引与站点。
 - 提交审核：校验提交 Issue 里的插件包，通过自动开收录 PR，失败回原因。收录 PR 合并或关闭后回结果评论。
 - 市场验证：检查数据仓条目与 policy。
-- 导出模块：把客户端能 import 的顶层模块名整理成清单，提交到数据仓 `lock` 分支，供审核扫描依赖；依赖文件没变就跳过。
+- 模块导出：把客户端能 import 的顶层模块名整理成清单，提交到数据仓 `lock` 分支，供审核扫描依赖；依赖文件没变就跳过。
 
 #### 工作流的接口
 
-数据仓调用市场构建、提交审核、市场验证、导出模块四个可复用工作流，相关配置如下：
+数据仓调用市场构建、提交审核、市场验证、模块导出四个可复用工作流，相关配置如下：
 
 - 市场仓：仓库和版本取自 `uses`，换版本改 `@` 后的 tag 或分支。流水线与市场验证脚本均取自该版本。
 - 工具仓：`tools_repository` 必填；`tools_ref` 选填，可填 tag 或分支，不填时取该仓版本号最大的 tag。插件包校验用该版本下的脚本。
@@ -115,9 +115,7 @@ pnpm market:build
 
 ### 客户端模块清单
 
-依赖扫描的白名单是环境事实：按客户端默认分支的依赖声明装一遍运行时依赖，导出解释器实际能 import 的顶层模块名。清单由本仓的 `reusable-export-modules` 工作流产出，提交到数据仓 `lock` 分支；机器人检出后直接读这份文件，清单缺失时依赖扫描整体跳过。
-
-不从依赖清单推导：发行名和 import 名对不上（pywin32 → win32crypt），映射表漏一条就误判，`top_level.txt` 也只覆盖一部分。导出的是环境事实，不经过推导也就不会漏；客户端自身源码不在 site-packages 下，按 src 目录名一并收进清单。客户端仓库不用改。
+依赖扫描检查插件 import 的模块在客户端环境里有没有，白名单就是客户端真实能 import 的顶层模块名，由工作流导出后放在数据仓 `lock` 分支，机器人读文件判断；清单缺失时扫描整体跳过。它不按依赖清单的发行名推导，比如 pywin32 的模块名是 win32crypt，导出的就是环境事实，不会因为名字对不上而误报。
 
 ### 收录规则
 
