@@ -46,16 +46,6 @@ jobs:
       - name: Checkout data repository
         uses: actions/checkout@v6
 
-      # 坐标与提交都取自这个 workflow 文件本身：数据仓 uses 指向哪个仓、哪个 ref，这里就检出哪个，
-      # 不用把市场仓写成参数
-      - name: Checkout market
-        uses: actions/checkout@v6
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .tools
-          persist-credentials: false
-
       # client_ref 留空就跟着客户端仓库的默认分支走，改名、换主分支都不用回来改这里
       - name: Resolve client ref
         id: client
@@ -89,18 +79,76 @@ jobs:
           $files = "$env:CLIENT_DEPENDENCY_FILES".Trim()
           if (-not $files) { $files = "pyproject.toml,uv.lock" }
           $base = "https://raw.githubusercontent.com/$env:CLIENT_REPO/$env:CLIENT_REF"
+          $list = @()
           foreach ($item in $files.Split(",")) {
             $rel = $item.Trim()
             if (-not $rel) { continue }
             $dest = Join-Path ".client" $rel
             New-Item -ItemType Directory -Path (Split-Path $dest -Parent) -Force | Out-Null
             Invoke-WebRequest -Uri "$base/$rel" -OutFile $dest
+            $list += $rel
           }
+          # 后面的检查与导出都按解析后的清单走，缺省值只处理一次
+          "CLIENT_DEPENDENCY_FILES=$($list -join ',')" |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      # 清单内容只取决于这些依赖文件：文件没变，装出来的模块集合就不会变。
+      # 先比哈希，省掉整装依赖的几分钟；没有上一份清单或它没记哈希时照常刷新。
+      - name: Check client dependencies changed
+        id: deps
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $current = @{}
+          foreach ($item in "$env:CLIENT_DEPENDENCY_FILES".Split(",")) {
+            $rel = $item.Trim()
+            if (-not $rel) { continue }
+            $current[$rel] = (Get-FileHash (Join-Path ".client" $rel) -Algorithm SHA256).Hash.ToLower()
+          }
+          $changed = $true
+          # 2>$null 同前：gh 往 stderr 写 404 会被 Stop 模式当成致命错误
+          $raw = gh api "repos/$env:GITHUB_REPOSITORY/contents/client-modules.json?ref=lock" `
+            -H "Accept: application/vnd.github.raw" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $raw) {
+            try {
+              $previous = ($raw -join "`n") | ConvertFrom-Json
+              if ($previous.dependencies) {
+                # 键集合或任一哈希不同都算变了
+                $changed = ($previous.dependencies.PSObject.Properties.Name.Count -ne $current.Count)
+                foreach ($rel in $current.Keys) {
+                  if ($previous.dependencies.$rel -ne $current[$rel]) { $changed = $true }
+                }
+              }
+            } catch {
+              # 上一份清单坏了就当没记过，照常刷新
+              Write-Output "上一份清单解析失败，照常刷新"
+            }
+          }
+          if ($changed) {
+            Write-Output "客户端依赖文件有变化，继续导出"
+          } else {
+            Write-Output "客户端依赖文件与上一份清单一致，跳过后续步骤"
+          }
+          "changed=$($changed.ToString().ToLower())" |
+            Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      # 坐标与提交都取自这个 workflow 文件本身：数据仓 uses 指向哪个仓、哪个 ref，这里就检出哪个，
+      # 不用把市场仓写成参数
+      - name: Checkout market
+        if: steps.deps.outputs.changed == 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .tools
+          persist-credentials: false
 
       # 解释器交给 uv 按 lock 里的 requires-python 自己挑，不在这里再写一份版本
       # 只缓存 wheel 不缓存虚拟环境：缓存 venv 会带着当时的解释器路径，换 runner
       # 镜像就坏；有 wheel 缓存时 uv sync 是秒级的
       - uses: astral-sh/setup-uv@v6
+        if: steps.deps.outputs.changed == 'true'
         with:
           enable-cache: true
           cache-dependency-glob: .client/uv.lock
@@ -109,6 +157,7 @@ jobs:
       # 依赖它们时反而不报警。--frozen 表示只按 lock 装，不重新求解。
       # 有 pyproject 的按 uv 项目装；只列了 requirements 的建空环境逐个装
       - name: Install runtime dependencies
+        if: steps.deps.outputs.changed == 'true'
         shell: pwsh
         run: |
           $project = Get-ChildItem .client -Recurse -Filter pyproject.toml | Select-Object -First 1
@@ -132,6 +181,7 @@ jobs:
 
       # src 下的包没装进环境（客户端是源码运行），包名从仓库目录列表取，脚本不猜
       - name: Export module list
+        if: steps.deps.outputs.changed == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -147,9 +197,12 @@ jobs:
           & $python .tools\scripts\scan\export_client_modules.py `
             --output build/client-modules.json `
             --source "$env:CLIENT_REPO@$env:CLIENT_REF" `
-            --extra-roots "$($extra.Trim('"'))"
+            --extra-roots "$($extra.Trim('"'))" `
+            --dependency-root .client `
+            --dependency-files "$env:CLIENT_DEPENDENCY_FILES"
 
       - name: Commit lock branch
+        if: steps.deps.outputs.changed == 'true'
         shell: pwsh
         run: |
           # Actions 的 pwsh 是 Stop 模式，git 往 stderr 写进度会被当成致命错误当场终止；
