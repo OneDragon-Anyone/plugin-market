@@ -2,6 +2,10 @@ name = "release-watcher-plugin-data"
 main = "src/index.ts"
 compatibility_date = "2026-12-01"
 
+# 自定义域在 Cloudflare 面板绑定；不写 routes，部署 token 无需 zone 权限。
+workers_dev = false
+preview_urls = false
+
 [triggers]
 crons = ["* * * * *"]
 
