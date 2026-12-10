@@ -549,7 +549,9 @@ async function acceptRelease(
   };
   delete lock.rejected[tag];
   lock.maxVersionCode = versionCode;
-  lines.push(`- ✅ \`${entry.id}\` accepted ${tag} (versionCode ${versionCode}, sha256 ${check.sha256.slice(0, 12)})`);
+  lines.push(
+    `- ✅ ${linked(entry.id, job.repo.html_url)} accepted ${tag} (versionCode ${versionCode}, sha256 ${check.sha256.slice(0, 12)})`
+  );
 }
 
 /** 校验没通过：记下这份附件，同一份不再下载复查，换包后重新校验 */
