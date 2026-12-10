@@ -1,0 +1,51 @@
+name: resolve-tools-ref
+description: 解析工具仓要检出的 ref，留空时取该仓最新版本 tag
+
+inputs:
+  repository:
+    description: 工具仓坐标，如 owner/repo
+    required: true
+  ref:
+    description: tag 或分支，留空取最新版本 tag
+    required: false
+    default: ""
+
+outputs:
+  ref:
+    description: 用来检出工具仓的 ref
+    value: ${{ steps.resolve.outputs.ref }}
+
+runs:
+  using: composite
+  steps:
+    - id: resolve
+      shell: bash
+      env:
+        REPO: ${{ inputs.repository }}
+        REF: ${{ inputs.ref }}
+      run: |
+        # 仓库变量粘贴时容易带上换行，先清掉
+        REPO=$(printf '%s' "$REPO" | tr -d '[:space:]')
+        REF=$(printf '%s' "$REF" | tr -d '[:space:]')
+        if [ -z "$REPO" ]; then
+          echo "::error::数据仓没有指定工具仓坐标"
+          exit 1
+        fi
+        if [ -n "$REF" ]; then
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        # 留空时取最新的版本 tag，取不到就失败，不退到默认分支
+        # 不吞 stderr：查询失败和仓里确实没有 tag 要能分开看
+        if ! tags=$(git ls-remote --tags --refs "https://github.com/${REPO}.git" 2>&1); then
+          echo "::error::读取 ${REPO} 的 tag 失败"
+          printf '%s\n' "$tags"
+          exit 1
+        fi
+        latest=$(printf '%s\n' "$tags" \
+          | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -1 || true)
+        if [ -z "$latest" ]; then
+          echo "::error::${REPO} 没有版本 tag"
+          exit 1
+        fi
+        echo "ref=$latest" >> "$GITHUB_OUTPUT"

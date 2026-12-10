@@ -41,54 +41,12 @@ jobs:
       contents: write
       issues: write
     steps:
-      # 两件事都只是本地计算与一次轻量查询，放在所有检出之前：
-      # 站点地址先归一，工具仓 ref 解析不出来就当场失败，不空跑后面的检出。
-      - name: Resolve inputs & site env
-        id: setup
-        env:
-          REPO: ${{ inputs.tools_repository }}
-          REF: ${{ inputs.tools_ref }}
-        run: |
-          # 首尾多余的斜杠都收掉 再补一个前导 拼地址才不会出双斜杠
-          url=$(printf '%s' "$SITE_URL" | sed 's#/*$##')
-          base=$(printf '%s' "$BASE_PATH" | sed 's#^/*##; s#/*$##')
-          if [ -n "$base" ]; then base="/${base}"; fi
-          case "$url" in https://?* | http://?*) ;; *) echo "::error::site_url 需要带协议的完整地址"; exit 1 ;; esac
-          echo "url=${url}" >> "$GITHUB_OUTPUT"
-          echo "base=${base}" >> "$GITHUB_OUTPUT"
-
-          # 仓库变量粘贴时容易带上换行 先清掉再拼地址
-          REPO=$(printf '%s' "$REPO" | tr -d '[:space:]')
-          REF=$(printf '%s' "$REF" | tr -d '[:space:]')
-          if [ -z "$REPO" ]; then
-            echo "::error::数据仓没有指定工具仓坐标"
-            exit 1
-          fi
-          if [ -n "$REF" ]; then
-            echo "tools_ref=$REF" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # 留空时取该仓最新的版本 tag，取不到就让这一步失败，不退到默认分支
-          # 不吞 stderr：查询失败和仓里确实没有 tag 要能分开看
-          if ! tags=$(git ls-remote --tags --refs "https://github.com/${REPO}.git" 2>&1); then
-            echo "::error::读取 ${REPO} 的 tag 失败"
-            printf '%s\n' "$tags"
-            exit 1
-          fi
-          latest=$(printf '%s\n' "$tags" \
-            | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -1 || true)
-          if [ -z "$latest" ]; then
-            echo "::error::${REPO} 没有版本 tag"
-            exit 1
-          fi
-          echo "tools_ref=$latest" >> "$GITHUB_OUTPUT"
-
       # 数据仓：checkout 默认落在工作区根目录
       - name: Checkout data repository
         uses: actions/checkout@v6
 
-      # 坐标与提交都取自这个 workflow 文件本身：数据仓 uses 指向哪个仓、哪个 ref，这里就检出哪个，
-      # 不用把市场仓写成参数
+      # 坐标与提交都取自本文件：数据仓 uses 指向哪个仓、哪个 ref，就检出哪个
+      # 排在解析工具仓 ref 之前，顺带把这个仓的 composite action 取到工作区
       - name: Checkout market
         uses: actions/checkout@v6
         with:
@@ -96,6 +54,20 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: .tools
           persist-credentials: false
+
+      - name: Normalize site env
+        id: setup
+        uses: ./.tools/.github/actions/site-url
+        with:
+          site_url: ${{ env.SITE_URL }}
+          base_path: ${{ env.BASE_PATH }}
+
+      - name: Resolve tools ref
+        id: tools
+        uses: ./.tools/.github/actions/resolve-tools-ref
+        with:
+          repository: ${{ inputs.tools_repository }}
+          ref: ${{ inputs.tools_ref }}
 
       - name: Checkout lock branch
         run: |
@@ -112,7 +84,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: ${{ inputs.tools_repository }}
-          ref: ${{ steps.setup.outputs.tools_ref }}
+          ref: ${{ steps.tools.outputs.ref }}
           path: .plugin-tools
           persist-credentials: false
 
@@ -120,8 +92,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      # 从 registry 装 package.json 指定的 pnpm 版本；排在 setup-node 之前，
-      # 因为后面 cache: pnpm 需要 pnpm 已在 PATH 上，runner 自带的 node 足够跑这一步
+      # 从 registry 装 package.json 指定的 pnpm；要排在 setup-node 之前，cache: pnpm 才找得到它
       - uses: pnpm/action-setup@v6
         with:
           package_json_file: .tools/package.json
@@ -150,7 +121,7 @@ jobs:
           TOOLS_DIR: ${{ github.workspace }}/.plugin-tools
           TOOLS_REPOSITORY: ${{ inputs.tools_repository }}
           # 摘要里显示的工具版本就是这个 tag
-          TOOLS_REF: ${{ steps.setup.outputs.tools_ref }}
+          TOOLS_REF: ${{ steps.tools.outputs.ref }}
           PREVIOUS_API_URL: ${{ steps.setup.outputs.url }}${{ steps.setup.outputs.base }}/api/v1/
           MARKET_OPEN_ISSUES: "true"
         run: pnpm market:build
@@ -166,8 +137,7 @@ jobs:
           SITE_URL: ${{ steps.setup.outputs.url }}
           PUBLIC_BASE_PATH: ${{ steps.setup.outputs.base || '/' }}
 
-      # 站点构建成功之后才提交：构建失败时不会留下这批收录记录
-      # 提交仍在上传与部署之前，部署失败时 lock 会先于线上产物
+      # 构建成功才提交，且排在上传部署之前：构建失败不留收录记录，部署失败则 lock 先于线上
       - name: Commit lock branch
         working-directory: .lock
         run: |
