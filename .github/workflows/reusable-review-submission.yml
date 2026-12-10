@@ -30,17 +30,6 @@ jobs:
     name: review-submission
     runs-on: ubuntu-latest
     steps:
-      - name: Normalize site env
-        id: site
-        run: |
-          # 首尾多余的斜杠都收掉 再补一个前导 拼地址才不会出双斜杠
-          url=$(printf '%s' "$SITE_URL" | sed 's#/*$##')
-          base=$(printf '%s' "$BASE_PATH" | sed 's#^/*##; s#/*$##')
-          if [ -n "$base" ]; then base="/${base}"; fi
-          case "$url" in https://?* | http://?*) ;; *) echo "::error::site_url 需要带协议的完整地址"; exit 1 ;; esac
-          echo "url=${url}" >> "$GITHUB_OUTPUT"
-          echo "base=${base}" >> "$GITHUB_OUTPUT"
-
       # 检出的 ref 写死成数据仓默认分支，PR 里的代码不会进工作区
       - name: Checkout data repository
         uses: actions/checkout@v6
@@ -56,8 +45,7 @@ jobs:
             git worktree add .lock lock
           fi
 
-      # 坐标与提交都取自这个 workflow 文件本身：数据仓 uses 指向哪个仓、哪个 ref，这里就检出哪个，
-      # 不用把市场仓写成参数
+      # 坐标与提交都取自本文件：数据仓 uses 指向哪个仓、哪个 ref，就检出哪个
       - name: Checkout market
         uses: actions/checkout@v6
         with:
@@ -66,37 +54,19 @@ jobs:
           path: .tools
           persist-credentials: false
 
+      - name: Normalize site env
+        id: site
+        uses: ./.tools/.github/actions/site-url
+        with:
+          site_url: ${{ env.SITE_URL }}
+          base_path: ${{ env.BASE_PATH }}
+
       - name: Resolve tools ref
         id: tools
-        env:
-          REPO: ${{ inputs.tools_repository }}
-          REF: ${{ inputs.tools_ref }}
-        run: |
-          # 仓库变量粘贴时容易带上换行 先清掉再拼地址
-          REPO=$(printf '%s' "$REPO" | tr -d '[:space:]')
-          REF=$(printf '%s' "$REF" | tr -d '[:space:]')
-          if [ -z "$REPO" ]; then
-            echo "::error::数据仓没有指定工具仓坐标"
-            exit 1
-          fi
-          if [ -n "$REF" ]; then
-            echo "ref=$REF" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # 留空时取该仓最新的版本 tag，取不到就让这一步失败，不退到默认分支
-          # 不吞 stderr：查询失败和仓里确实没有 tag 要能分开看
-          if ! tags=$(git ls-remote --tags --refs "https://github.com/${REPO}.git" 2>&1); then
-            echo "::error::读取 ${REPO} 的 tag 失败"
-            printf '%s\n' "$tags"
-            exit 1
-          fi
-          latest=$(printf '%s\n' "$tags" \
-            | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -1 || true)
-          if [ -z "$latest" ]; then
-            echo "::error::${REPO} 没有版本 tag"
-            exit 1
-          fi
-          echo "ref=$latest" >> "$GITHUB_OUTPUT"
+        uses: ./.tools/.github/actions/resolve-tools-ref
+        with:
+          repository: ${{ inputs.tools_repository }}
+          ref: ${{ inputs.tools_ref }}
 
       - name: Checkout plugin-tools
         uses: actions/checkout@v6

@@ -1,12 +1,10 @@
 name: reusable-export-modules
 
-# 插件市场收录插件时要判断「插件 import 的模块，客户端本来有没有」。判据是这份清单：
-# 装好运行时依赖之后，解释器实际能 import 的顶层模块名。为什么不能从发行名推导，见
-# README 的「客户端模块清单」。
+# 客户端模块清单：客户端装好运行时依赖后，解释器实际能 import 的顶层模块名。收录插件时用它
+# 判断插件依赖的模块客户端有没有；为什么不按发行名推导，见 README 的「客户端模块清单」。
 #
-# 清单提交到数据仓的 lock 分支，和市场构建的 sources.lock.json 放在一起，扫描端检出
-# lock 分支直接读文件。走 lock 而不是默认分支：默认分支通常有规则集要求走 PR，机器人提交
-# 还得人工批准，那就不是自动刷新了；lock 分支本来就不受这个限制。
+# 清单提交到数据仓的 lock 分支，扫描端检出后直接读；不走默认分支是因为它通常有规则集，
+# 机器人提交还得人工批准。
 
 on:
   workflow_call:
@@ -34,16 +32,14 @@ jobs:
   export:
     # 与文件名、脚本名的干名一致；页面标题是「数据仓 job 名 / 这个名字」
     name: export-modules
-    # 在 Linux 上按 Windows 目标平台解包轮子：模块名要有文件才数得到，而 Windows
-    # 专属的安装钩子（比如 vgamepad 弹驱动安装程序）在 Linux 上根本不会执行
+    # 在 Linux 上按 Windows 目标平台解包：模块名要有文件才数得到，Windows 安装钩子也不跑
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # 提交 lock 分支归本 job；这里只能收窄数据仓授予的上限
     permissions:
       contents: write
     steps:
-      # 清单要提交到数据仓的 lock 分支，先把仓检出到根目录；必须排在 .tools 检出之前，
-      # 检出默认会清理工作区里的未跟踪文件
+      # 清单要提交到数据仓的 lock 分支，且得排在 .tools 检出之前（检出会清掉未跟踪文件）
       - name: Checkout data repository
         uses: actions/checkout@v6
 
@@ -68,9 +64,7 @@ jobs:
           }
           "ref=$ref" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      # 只取清单列出的依赖文件，不检出客户端仓库：默认取 pyproject.toml 与 uv.lock
-      # （前者定项目与 Python 版本，后者定每个包的确切版本、下载地址与哈希）；
-      # 仓库不用 uv 的，把输入改成自己的依赖文件
+      # 只取依赖文件、不检出客户端仓库；默认 pyproject.toml + uv.lock，不用 uv 就改输入
       - name: Fetch client dependency files
         shell: pwsh
         env:
@@ -93,8 +87,7 @@ jobs:
           "CLIENT_DEPENDENCY_FILES=$($list -join ',')" |
             Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      # 清单内容只取决于这些依赖文件：文件没变，装出来的模块集合就不会变。
-      # 先比哈希，省掉整装依赖的几分钟；没有上一份清单或它没记哈希时照常刷新。
+      # 清单只取决于这些依赖文件；先比哈希，一致就跳过整装依赖的几分钟
       - name: Check client dependencies changed
         id: deps
         shell: pwsh
@@ -136,8 +129,7 @@ jobs:
           "changed=$($changed.ToString().ToLower())" |
             Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      # 坐标与提交都取自这个 workflow 文件本身：数据仓 uses 指向哪个仓、哪个 ref，这里就检出哪个，
-      # 不用把市场仓写成参数
+      # 坐标与提交都取自本文件：数据仓 uses 指向哪个仓、哪个 ref，这里就检出哪个
       - name: Checkout market
         if: steps.deps.outputs.changed == 'true'
         uses: actions/checkout@v6
@@ -147,18 +139,15 @@ jobs:
           path: .tools
           persist-credentials: false
 
-      # 缓存只存 wheel，不存解包出来的目录：目录是按目标平台摊开的，没必要搬；
-      # 有 wheel 缓存时解包是分钟级的
+      # 缓存只存 wheel，不存解包目录（按目标平台摊开的，没必要搬）
       - uses: astral-sh/setup-uv@v6
         if: steps.deps.outputs.changed == 'true'
         with:
           enable-cache: true
           cache-dependency-glob: .client/uv.lock
 
-      # --no-dev 对齐用户机器：打包工具、测试框架在用户环境里没有，算进白名单会让插件
-      # 依赖它们时反而不报警。--frozen 表示只按 lock 导出，不重新求解。
-      # 按 Windows 目标平台装、装到普通目录而不是虚拟环境：轮子会解开，安装钩子不跑，
-      # 也和「模块名要有文件才数得到」对上
+      # --no-dev 对齐用户机器（打包、测试工具不在用户环境，算进白名单会漏报）；
+      # 按 Windows 目标平台装到普通目录：轮子解开、安装钩子不跑，也和「要有文件才数得到」对上
       - name: Install runtime dependencies
         if: steps.deps.outputs.changed == 'true'
         shell: bash
@@ -173,8 +162,8 @@ jobs:
               uv export "${frozen[@]}" --no-dev --no-emit-project \
                 --format requirements.txt \
                 -o "$GITHUB_WORKSPACE/build/requirements.txt")
-            # 导出的是完整闭包，--no-deps 不再二次求解：各平台差异由锁里的环境标记处理，
-            # 而且只发 sdist 的包在这里构建，元数据是 Linux 形态（vgamepad 会多带 Linux 依赖）
+            # 导出的是完整闭包，--no-deps 不再求解；只发 sdist 的包按 Linux 形态构建，
+            # 元数据会带上 Linux 依赖（vgamepad 就是如此），属已知偏差
             args=(-r build/requirements.txt --no-deps)
           else
             mapfile -t files < <(find .client -name '*.txt')

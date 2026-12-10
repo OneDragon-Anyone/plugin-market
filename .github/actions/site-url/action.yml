@@ -1,0 +1,34 @@
+name: site-url
+description: 归一站点地址与子路径，输出拼好的站点地址与 base
+
+inputs:
+  site_url:
+    description: 站点地址，需要带协议
+    required: true
+  base_path:
+    description: 站点部署的子路径，部署在域名根时传 /
+    required: true
+
+outputs:
+  url:
+    description: 去掉尾部斜杠的站点地址
+    value: ${{ steps.normalize.outputs.url }}
+  base:
+    description: 补了前导斜杠的子路径，部署在根时为空
+    value: ${{ steps.normalize.outputs.base }}
+
+runs:
+  using: composite
+  steps:
+    - id: normalize
+      shell: bash
+      env:
+        RAW_URL: ${{ inputs.site_url }}
+        RAW_BASE: ${{ inputs.base_path }}
+      run: |
+        url=$(printf '%s' "$RAW_URL" | sed 's#/*$##')
+        base=$(printf '%s' "$RAW_BASE" | sed 's#^/*##; s#/*$##')
+        if [ -n "$base" ]; then base="/${base}"; fi
+        case "$url" in https://?* | http://?*) ;; *) echo "::error::site_url 需要带协议的完整地址"; exit 1 ;; esac
+        echo "url=${url}" >> "$GITHUB_OUTPUT"
+        echo "base=${base}" >> "$GITHUB_OUTPUT"
