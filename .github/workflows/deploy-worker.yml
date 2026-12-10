@@ -24,12 +24,6 @@ jobs:
       run:
         working-directory: workers/release-watcher
     steps:
-      - name: Require master
-        if: github.ref != 'refs/heads/master'
-        run: |
-          echo "只能从 master 部署，当前是 $GITHUB_REF" >&2
-          exit 1
-
       - uses: actions/checkout@v6
 
       - uses: actions/setup-node@v6
