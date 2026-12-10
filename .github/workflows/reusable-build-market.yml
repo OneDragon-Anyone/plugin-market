@@ -35,7 +35,6 @@ jobs:
     # 与文件名、脚本名的干名一致；页面标题是「数据仓 job 名 / 这个名字」
     name: build-market
     runs-on: ubuntu-latest
-    timeout-minutes: 15
     # 构建只需提交 lock 与开 issue，发布权限归 deploy；这里只是收窄数据仓授予的上限
     permissions:
       contents: write

@@ -34,7 +34,6 @@ jobs:
     name: export-modules
     # 在 Linux 上按 Windows 目标平台解包：模块名要有文件才数得到，Windows 安装钩子也不跑
     runs-on: ubuntu-latest
-    timeout-minutes: 20
     # 提交 lock 分支归本 job；这里只能收窄数据仓授予的上限
     permissions:
       contents: write
