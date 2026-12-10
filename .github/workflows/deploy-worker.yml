@@ -3,6 +3,7 @@ name: deploy-worker
 # 手动部署 release-watcher：合并 PR 不会自动上线，需要在 Actions 里点运行。
 # 需在仓库或 production 环境配置 CLOUDFLARE_API_TOKEN（权限只需 Workers Scripts:Edit）
 # 与 CLOUDFLARE_ACCOUNT_ID；给 production 环境配 required reviewer 后才有额外的人工审批。
+# 部署页链接取仓库变量 WORKER_URL，未配置时 deployment 不显示链接，不影响部署本身。
 
 on:
   workflow_dispatch:
@@ -19,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: production
-      url: https://release-watcher-plugin-data.usagi-wusaqi.workers.dev
+      url: ${{ vars.WORKER_URL }}
     defaults:
       run:
         working-directory: workers/release-watcher
