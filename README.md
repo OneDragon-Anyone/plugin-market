@@ -18,7 +18,7 @@
 └── resolve-tools-ref/             # 工具仓 ref 解析，留空取最新版本 tag
 scripts/                           # 构建、校验与机器人核心脚本 (TypeScript)
 src/                               # 插件市场前端页面 (Astro + React + Fluent UI)
-workers/release-watcher/           # Cloudflare Worker：每分钟比对索引，变化稳定一轮后再触发构建
+workers/release-watcher/           # Cloudflare Worker：每分钟比对索引，变化稳定一轮后再触发构建；构建在跑或已覆盖这次变化时跳过
 ```
 
 ## 本地开发与调试

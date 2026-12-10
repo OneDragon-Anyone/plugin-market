@@ -6,6 +6,11 @@ interface Calls {
   graphql: number;
   token: number;
   dispatch: number;
+  runs: number;
+  /** 运行状态查询返回的第一条运行，测试里按需改 */
+  runStatus: string;
+  runConclusion: string | null;
+  runStartedAt: string;
   auth: string;
   methods: string[];
   bodies: string[];
@@ -111,7 +116,19 @@ function makeEnv(key = appKeyPem) {
 }
 
 function mockFetch(fixtures: Record<string, unknown>, status = { value: 204 }, redirectTo?: string): Calls {
-  const calls: Calls = { index: 0, graphql: 0, token: 0, dispatch: 0, auth: "", methods: [], bodies: [] };
+  const calls: Calls = {
+    index: 0,
+    graphql: 0,
+    token: 0,
+    dispatch: 0,
+    runs: 0,
+    runStatus: "completed",
+    runConclusion: "success",
+    runStartedAt: "2026-01-01T00:00:00Z",
+    auth: "",
+    methods: [],
+    bodies: []
+  };
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url === "https://index.test/plugins.json") {
@@ -143,6 +160,15 @@ function mockFetch(fixtures: Record<string, unknown>, status = { value: 204 }, r
         return new Response(null, { status: 301, headers: { location: redirectTo } });
       }
       return new Response(null, { status: status.value });
+    }
+    if (url.includes("/actions/workflows/") && url.includes("/runs")) {
+      calls.runs += 1;
+      if (init?.redirect !== "manual") throw new Error(`查询构建状态必须自己跟跳转，实际 redirect=${init?.redirect}`);
+      return Response.json({
+        workflow_runs: [
+          { status: calls.runStatus, conclusion: calls.runConclusion, run_started_at: calls.runStartedAt }
+        ]
+      });
     }
     throw new Error(`unexpected fetch: ${url}`);
   });
@@ -183,6 +209,81 @@ describe("release watcher", () => {
     await run(env);
     expect(calls.dispatch).toBe(0);
 
+    await run(env);
+    expect(calls.dispatch).toBe(1);
+  });
+
+  it("已有构建在排队或运行时不派发，结束后再补", async () => {
+    const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
+    const calls = mockFetch(fixtures);
+    const env = makeEnv();
+    await run(env);
+
+    fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
+    await run(env);
+    expect(calls.dispatch).toBe(0);
+
+    // 指纹已经稳定，但工作流正在跑：这一轮不派发，待确认指纹留着
+    calls.runStatus = "in_progress";
+    await run(env);
+    expect(calls.dispatch).toBe(0);
+    expect(env.store.has("pending-fingerprints-v1")).toBe(true);
+
+    // 排队中的运行同样会抓到这批 release
+    calls.runStatus = "queued";
+    await run(env);
+    expect(calls.dispatch).toBe(0);
+
+    calls.runStatus = "completed";
+    await run(env);
+    expect(calls.dispatch).toBe(1);
+    expect(env.store.has("pending-fingerprints-v1")).toBe(false);
+  });
+
+  it("构建跑完时已经覆盖这次变化，就不再派发", async () => {
+    const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
+    const calls = mockFetch(fixtures);
+    const env = makeEnv();
+    await run(env);
+
+    fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
+    await run(env);
+    expect(env.store.has("pending-fingerprints-v1")).toBe(true);
+
+    // 观察到变化之后开跑的构建，读到的已经是新 release
+    calls.runStartedAt = new Date(Date.now() + 60_000).toISOString();
+    await run(env);
+    expect(calls.dispatch).toBe(0);
+    expect(env.store.has("pending-fingerprints-v1")).toBe(false);
+    expect(env.deleted).toContain("pending-fingerprints-v1");
+  });
+
+  it("覆盖构建失败时照常派发", async () => {
+    const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
+    const calls = mockFetch(fixtures);
+    const env = makeEnv();
+    await run(env);
+
+    fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
+    await run(env);
+
+    calls.runConclusion = "failure";
+    calls.runStartedAt = new Date(Date.now() + 60_000).toISOString();
+    await run(env);
+    expect(calls.dispatch).toBe(1);
+  });
+
+  it("构建开跑早于变化时照常派发", async () => {
+    const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
+    const calls = mockFetch(fixtures);
+    const env = makeEnv();
+    await run(env);
+
+    fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
+    await run(env);
+
+    // 那次构建在变化被观察到之前就开跑了，读到的是旧数据
+    calls.runStartedAt = new Date(Date.now() - 60_000).toISOString();
     await run(env);
     expect(calls.dispatch).toBe(1);
   });

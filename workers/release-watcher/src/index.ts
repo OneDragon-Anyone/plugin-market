@@ -1,6 +1,7 @@
 /**
  * 插件数据变更探测器：每分钟比对一次构建读到的上游数据。
  * 变化要稳定一分钟才触发构建：发布后几十秒内常有二次编辑，等一轮能把两次变化并成一次。
+ * 该工作流已有构建在排队或运行时跳过这一轮，避免和 push 触发的构建撞在一起。
  */
 
 interface Env {
@@ -25,6 +26,12 @@ interface Env {
 
 /** 仓库全名 → 数据指纹 */
 type Seen = Record<string, string>;
+
+/** 待确认的指纹，附带第一次观察到这批变化的时间 */
+interface Pending {
+  at: string | null;
+  seen: Seen;
+}
 
 const STATE_KEY = "fingerprints-v1";
 /** 上一轮看到的指纹：连续两轮相同才派发，避免发布后的快速二次编辑各触发一次 */
@@ -112,12 +119,24 @@ export default {
 
     // 第一轮看到变化先按兵不动：release 发布后几十秒内常会被再编辑一次，
     // 等下一轮指纹仍然相同再派发，两次变化只建一次
-    if (!sameFingerprints(found, pending)) {
+    if (!sameFingerprints(found, pending?.seen ?? null)) {
       await savePending(env.STATE, found);
       return;
     }
 
-    await dispatchBuild(env);
+    const token = await installationToken(env);
+    const runs = await listRuns(env, token);
+    // 已有构建在排队或运行时不派发：这一轮不动指纹，下一分钟再看
+    if (runs.some((run) => ACTIVE_RUN_STATUSES.has(run.status ?? ""))) return;
+
+    // 观察到变化之后已经有构建成功跑完，说明这批 release 已经被它抓走，不再补发
+    if (coveredBy(runs, pending?.at ?? null)) {
+      await saveSeen(env.STATE, found, seen);
+      await env.STATE.delete(PENDING_KEY);
+      return;
+    }
+
+    await dispatchBuild(env, token);
     // 触发成功后才记账；失败时异常抛出，待确认指纹保留，下一分钟自动重试
     await saveSeen(env.STATE, found, seen);
     await env.STATE.delete(PENDING_KEY);
@@ -233,18 +252,35 @@ async function saveSeen(kv: KVNamespace, found: Seen, seen: Seen): Promise<void>
   await kv.put(STATE_KEY, JSON.stringify({ ...seen, ...found }));
 }
 
-async function loadPending(kv: KVNamespace): Promise<Seen | null> {
+async function loadPending(kv: KVNamespace): Promise<Pending | null> {
   const raw = await kv.get(PENDING_KEY);
   if (!raw) return null;
   try {
-    return JSON.parse(raw) as Seen;
+    const parsed = JSON.parse(raw) as Partial<Pending> & Seen;
+    // 旧值只存了指纹，没有时间：当作不知道什么时候看到的，退回按派发处理
+    if (parsed && typeof parsed === "object" && parsed.seen) {
+      return { at: typeof parsed.at === "string" ? parsed.at : null, seen: parsed.seen };
+    }
+    return { at: null, seen: parsed as Seen };
   } catch {
     return null;
   }
 }
 
 async function savePending(kv: KVNamespace, found: Seen): Promise<void> {
-  await kv.put(PENDING_KEY, JSON.stringify(found));
+  await kv.put(PENDING_KEY, JSON.stringify({ at: new Date().toISOString(), seen: found } satisfies Pending));
+}
+
+/** 有没有一次成功的构建在观察到变化之后才开跑：那一次已经抓到这批 release */
+function coveredBy(runs: WorkflowRun[], since: string | null): boolean {
+  if (!since) return false;
+  const observed = Date.parse(since);
+  if (Number.isNaN(observed)) return false;
+  return runs.some((run) => {
+    if (run.conclusion !== "success" || !run.run_started_at) return false;
+    const started = Date.parse(run.run_started_at);
+    return !Number.isNaN(started) && started >= observed;
+  });
 }
 
 /** 两份指纹是否完全一致：仓库集合相同，每个仓库的指纹也相同 */
@@ -258,8 +294,39 @@ function sameFingerprints(a: Seen, b: Seen | null): boolean {
 /** 仓库改名后 GitHub 会对旧名字回 301，指向 /repositories/<id>；这里要手动跟，不能让 fetch 自己跟 */
 const REDIRECT_CODES = [301, 307, 308];
 
-async function dispatchBuild(env: Env): Promise<void> {
-  const token = await installationToken(env);
+/** 运行列表里用到的字段 */
+interface WorkflowRun {
+  status?: string;
+  conclusion?: string | null;
+  run_started_at?: string | null;
+}
+
+/** 排队、请求中、等待中、进行中：这些运行都会抓到同一批 release，不必再派发 */
+const ACTIVE_RUN_STATUSES = new Set(["queued", "requested", "waiting", "pending", "in_progress"]);
+
+/** 该工作流最近的几次运行，用来判断有没有构建正在跑、有没有已经覆盖这次变化 */
+async function listRuns(env: Env, token: string): Promise<WorkflowRun[]> {
+  const url = `${API}/repos/${env.DATA_REPO}/actions/workflows/${env.WORKFLOW}/runs?per_page=5`;
+  let res = await getJson(url, token);
+  if (REDIRECT_CODES.includes(res.status)) res = await getJson(redirectTarget(res), token);
+  if (!res.ok) throw new Error(`查询构建状态失败：HTTP ${res.status} ${await res.text()}`);
+  const data = (await res.json()) as { workflow_runs?: WorkflowRun[] };
+  return data.workflow_runs ?? [];
+}
+
+function getJson(url: string, token: string): Promise<Response> {
+  return fetch(url, {
+    redirect: "manual",
+    headers: {
+      authorization: `bearer ${token}`,
+      accept: "application/vnd.github+json",
+      "user-agent": "release-watcher-plugin-data",
+      "x-github-api-version": "2022-11-28"
+    }
+  });
+}
+
+async function dispatchBuild(env: Env, token: string): Promise<void> {
   const body = JSON.stringify({ ref: env.REF });
   const target = `${API}/repos/${env.DATA_REPO}/actions/workflows/${env.WORKFLOW}/dispatches`;
 
@@ -295,7 +362,7 @@ function redirectTarget(res: Response): string {
   return target.toString();
 }
 
-/** 用 App 私钥签一个短时 JWT，再换安装令牌；令牌一小时有效，只在真正触发时换一次 */
+/** 用 App 私钥签一个短时 JWT，再换安装令牌；令牌一小时有效，派发前换一次 */
 async function installationToken(env: Env): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const claims = base64url(JSON.stringify({ iat: now - 60, exp: now + 540, iss: env.GITHUB_APP_ID }));
