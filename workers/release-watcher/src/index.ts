@@ -210,11 +210,9 @@ async function loadFingerprints(repos: string[], token: string): Promise<Seen> {
 
 /**
  * 上游数据指纹：覆盖构建会读、且会进锁文件或站点的字段。
- * 指纹内字段变化才有派发权：release 增删或编辑（updatedAt）、附件增删改、
- * tag 提交、仓库归档/私有/fork/改名；非 v release 只有挤进窗口、
- * 把 v 版本挤出去时才会间接改变指纹。
- * 窗口外的版本、新出现的仓库、查不到的仓库，以及 readme、统计、镜像等
- * 都不在指纹里，只能在别的构建里顺带发现。
+ * 指纹内字段变化才有派发权：release 增删或编辑（updatedAt）、附件增删改、tag 提交、仓库归档/私有/fork/改名；
+ * 非 v release 只有挤进窗口、把 v 版本挤出去时才会间接改变指纹。
+ * 窗口外的版本、新出现的仓库、查不到的仓库，以及 readme、统计、镜像等都不在指纹里，只能在别的构建里顺带发现。
  * 不含 star 数和下载数——它们持续变化，刷新节奏交给整点构建。
  */
 async function fingerprint(raw: RawRepo): Promise<string> {
