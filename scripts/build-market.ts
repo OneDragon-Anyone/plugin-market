@@ -12,7 +12,24 @@
 import { notifyRevoked } from "./issues/revoked";
 import { notifyRejected, type RejectedNotice } from "./issues/rejected";
 import { carryOver, fallbackEntry, previousEntry } from "./lib/fallback";
-import { formatSize } from "./lib/format";
+import {
+  absentAssetDetail,
+  acceptedLine,
+  adoptedLine,
+  bannedOwnerLine,
+  changedAssetDetail,
+  goneLine,
+  pulledLine,
+  rejectedLine,
+  RELEASE_GONE_TEXT,
+  reportChanges,
+  revokedLine,
+  uncertainLine,
+  unresolvedTagLine,
+  unpublishedLine,
+  windowLine
+} from "./lib/changes";
+import { formatSize, linked } from "./lib/format";
 import { type GhAsset, type GhRelease, type RepoSummary, GitHubError, assetDigest, assetKey, github } from "./lib/github-client";
 import { renderSafeHtml } from "./lib/html";
 import { publishIndexMirror, readIndexTarget } from "./lib/index-mirror";
@@ -99,7 +116,7 @@ type Decision =
   /** 只进站点告警 不进构建日志（缺附件、已拒绝过的同一份包） */
   | { kind: "warn"; version: string; code: WarningCode; message: string }
   /** 只进构建日志 不影响站点展示 */
-  | { kind: "note"; text: string }
+  | { kind: "note"; tag: string; text: string }
   | { kind: "reject"; tag: string; version: string; assetId: string; sha256: string | null; code: WarningCode; message: string }
   /** 新增版本：要下载安装包并跑校验 */
   | { kind: "accept"; tag: string; version: string; asset: GhAsset; commit: string };
@@ -191,13 +208,16 @@ async function planEntry(ctx: BuildContext, entry: MarketSourceEntry, load: Repo
     return { entry, lines, done: await fallbackEntry(ctx, entry, lock, warning, lines) };
   }
   if (ctx.policy.bannedUsers.includes(repo.owner.login)) {
-    lines.push(`- ⛔ \`${entry.id}\` owner ${repo.owner.login} is banned`);
+    if (lock.bannedOwner !== repo.owner.login) {
+      lines.push(bannedOwnerLine(entry.id, repo.owner.login));
+      lock.bannedOwner = repo.owner.login;
+    }
     return { entry, lines, done: null };
   }
+  delete lock.bannedOwner;
 
   delete lock.unreachableSince;
   delete lock.staleIssue;
-  if (repo.full_name !== entry.repo) lines.push(`- ℹ️ \`${entry.id}\` renamed: ${entry.repo} → ${repo.full_name}`);
   lock.repo = repo.full_name;
 
   const warnings: PluginWarning[] = [];
@@ -246,7 +266,7 @@ function planReleases(
       // 下架就是终局：附件传回来也不再收录
       if (locked.revokedAt) continue;
       if (!asset) {
-        decisions.push({ kind: "revoke", tag, code: "missing_asset", detail: `${assetName} 已从 release 中删除` });
+        decisions.push({ kind: "revoke", tag, code: "missing_asset", detail: absentAssetDetail(assetName) });
         continue;
       }
       // id 没变说明附件没换过，内容必然一致
@@ -256,7 +276,7 @@ function planReleases(
         // 哈希一致，只是重传了同一份包，认下新 id 才能继续统计下载量
         decisions.push({ kind: "adopt", tag, assetId: assetKey(asset) });
       } else {
-        decisions.push({ kind: "revoke", tag, code: "asset_changed", detail: `${assetName} 的内容在收录后变了` });
+        decisions.push({ kind: "revoke", tag, code: "asset_changed", detail: changedAssetDetail(assetName) });
       }
       continue;
     }
@@ -297,8 +317,13 @@ function planReleases(
     // tag 指向的提交定位不到，readme 与 changelog 的相对地址就无从补全，这一轮先不收
     const commit = release.commit ?? "";
     if (commit === "") {
-      decisions.push({ kind: "note", text: `- ⚠️ \`${entry.id}\` ${tag} tag 指向的提交取不到，本轮跳过` });
+      decisions.push({ kind: "note", tag, text: unresolvedTagLine(entry.id, tag) });
       continue;
+    }
+    if (lock.unresolvedNotified?.includes(tag)) {
+      const still = lock.unresolvedNotified.filter((item) => item !== tag);
+      if (still.length === 0) delete lock.unresolvedNotified;
+      else lock.unresolvedNotified = still;
     }
     decisions.push({ kind: "accept", tag, version, asset, commit });
   }
@@ -371,29 +396,36 @@ async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
   const { entry, lock, lines, warnings } = job;
   const assetName = `${entry.id}.zip`;
   const rejectedBefore = new Set(Object.keys(lock.rejected));
+  const handled = new Set<string>();
 
   for (const decision of job.decisions) {
     switch (decision.kind) {
       case "adopt": {
+        handled.add(decision.tag);
         const release = lock.releases[decision.tag];
         // 编号口径不同不代表内容变了，哈希已经证明一致，不必当成重传来报
         const previous: unknown = release.assetId;
         release.assetId = decision.assetId;
         if (typeof previous !== "number") {
-          lines.push(`- ♻️ \`${entry.id}\` ${decision.tag} 附件被重传，内容一致，继续收录`);
+          lines.push(adoptedLine(entry.id, decision.tag));
         }
         break;
       }
       case "revoke":
+        handled.add(decision.tag);
         revokeRelease(ctx, entry.id, decision.tag, lock.releases[decision.tag], decision.code, decision.detail, warnings, lines);
         break;
       case "warn":
         warnings.push({ code: decision.code, message: decision.message, version: decision.version });
         break;
       case "note":
-        lines.push(decision.text);
+        if (!(lock.unresolvedNotified ?? []).includes(decision.tag)) {
+          lines.push(decision.text);
+          lock.unresolvedNotified = [...(lock.unresolvedNotified ?? []), decision.tag];
+        }
         break;
       case "reject":
+        handled.add(decision.tag);
         rejectRelease(lock, decision.tag, {
           assetId: decision.assetId,
           sha256: decision.sha256,
@@ -403,35 +435,67 @@ async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
         }, warnings, lines, entry.id);
         break;
       case "accept":
+        handled.add(decision.tag);
         await acceptRelease(ctx, job, decision, assetName);
         break;
     }
   }
 
-  // 列表里没有的已收录版本：整个 release 可能被删了，也可能只是超出 50 条的列表窗口。
+  // 列表里没有的已收录版本：整个 release 可能被删了、改成了草稿，也可能只是超出 50 条的列表窗口。
   // 只探这几个 tag，正常插件一个额外请求都不会发。
-  const present = new Set(job.releases.map((release) => release.tag_name));
+  const batch = [...job.releases];
+  const batched = new Set(batch.map((release) => release.tag_name));
+  if (lock.windowedNotified) {
+    const still = lock.windowedNotified.filter((tag) => !batched.has(tag));
+    if (still.length === 0) delete lock.windowedNotified;
+    else lock.windowedNotified = still;
+  }
+  const coveredByAcceptedProbe = new Set(
+    Object.entries(lock.releases)
+      .filter(([tag, locked]) => !batched.has(tag) && !locked.revokedAt)
+      .map(([tag]) => tag)
+  );
   for (const [tag, locked] of Object.entries(lock.releases)) {
-    if (present.has(tag) || locked.revokedAt) continue;
+    if (batched.has(tag) || locked.revokedAt) continue;
     let found: GhRelease | null = null;
     try {
       found = await github<GhRelease>(`/repos/${job.repo.full_name}/releases/tags/${tag}`);
     } catch (error) {
       if (!(error instanceof GitHubError && error.status === 404)) {
-        lines.push(`- ⚠️ \`${entry.id}\` ${tag} 是否还在无法确认（${errorMessage(error)}），本轮跳过`);
+        lines.push(uncertainLine(entry.id, tag, errorMessage(error)));
         continue;
       }
     }
     if (found) {
-      // 只是被列表窗口截掉了 补回列表 版本照常展示
       job.releases.push(found);
-      lines.push(`- ℹ️ \`${entry.id}\` ${tag} 不在本次列表里，已单独补拉`);
+      if (!(lock.windowedNotified ?? []).includes(tag)) {
+        lines.push(pulledLine(entry.id, tag));
+        lock.windowedNotified = [...(lock.windowedNotified ?? []), tag];
+      }
       continue;
     }
-    revokeRelease(ctx, entry.id, tag, locked, "missing_asset", `${tag} 的 release 已在 GitHub 上删除`, warnings, lines);
+    revokeRelease(ctx, entry.id, tag, locked, "missing_asset", RELEASE_GONE_TEXT, warnings, lines);
+  }
+
+  // 未收录或已下架的版本掉出列表没人会去探：悄悄消失还是被删，摘要里得说清楚，
+  // 否则探测器那轮构建就成了没有原因的运行。
+  for (const [tag, previous] of Object.entries(lock.observed?.releases ?? {})) {
+    if (previous.absent || batched.has(tag) || coveredByAcceptedProbe.has(tag)) continue;
+    let found = false;
+    try {
+      await github<GhRelease>(`/repos/${job.repo.full_name}/releases/tags/${tag}`);
+      found = true;
+    } catch (error) {
+      if (!(error instanceof GitHubError && error.status === 404)) {
+        lines.push(uncertainLine(entry.id, tag, errorMessage(error)));
+        continue;
+      }
+    }
+    lines.push(found ? windowLine(entry.id, tag) : goneLine(entry.id, tag));
   }
 
   const live = new Map(job.releases.map((release) => [release.tag_name, release]));
+  lines.push(...reportChanges(entry.id, lock, job.repo, batch, new Set(live.keys()), handled));
   const accepted = Object.entries(lock.releases)
     .filter(([tag, locked]) => live.has(tag) && !locked.revokedAt)
     .map(([tag, locked]) => toRelease(tag, locked, live.get(tag)!, job.repo, job.mirrors))
@@ -475,7 +539,7 @@ async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
   }
 
   if (accepted.length === 0) {
-    lines.push(`- ⏸️ \`${entry.id}\` has no accepted release yet, not published`);
+    lines.push(unpublishedLine(entry.id));
     return null;
   }
 
@@ -549,9 +613,7 @@ async function acceptRelease(
   };
   delete lock.rejected[tag];
   lock.maxVersionCode = versionCode;
-  lines.push(
-    `- ✅ ${linked(entry.id, job.repo.html_url)} accepted ${tag} (versionCode ${versionCode}, sha256 ${check.sha256.slice(0, 12)})`
-  );
+  lines.push(acceptedLine(entry.id, job.repo.html_url, tag, versionCode, check.sha256));
 }
 
 /** 校验没通过：记下这份附件，同一份不再下载复查，换包后重新校验 */
@@ -566,7 +628,7 @@ function rejectRelease(
   lock.rejected[tag] = { assetId: rejection.assetId, code: rejection.code, message: rejection.message };
   if (rejection.sha256 !== null) lock.rejected[tag].sha256 = rejection.sha256;
   warnings.push({ code: rejection.code, message: rejection.message, version: rejection.version });
-  lines.push(`- ❌ \`${entryId}\` ${tag} ${rejection.code}: ${rejection.message}`);
+  lines.push(rejectedLine(entryId, tag, rejection.message));
 }
 
 /** 发布时间取不到时回落到创建时间 */
@@ -590,7 +652,7 @@ function revokeRelease(
     release.revokedReason = code;
   }
   warnings.push({ code, message: `${detail}，该版本已下架`, version: release.version });
-  lines.push(`- ⛔ \`${entryId}\` ${tag} ${code}: ${detail}`);
+  lines.push(revokedLine(entryId, tag, detail));
 }
 
 // ---- readme：只拉缓存失效的那些 ----
@@ -747,11 +809,6 @@ function sourceLine(source: SourceVersion): string {
   const target = source.version === "" ? source.name : `${source.name}@${source.version}`;
   const head = linked(target, source.version === "" ? base : `${base}/tree/${source.version}`);
   return commit === "" ? head : `${head} (${commit})`;
-}
-
-/** 带代码样式的链接 */
-function linked(text: string, url: string): string {
-  return `[\`${text}\`](${url})`;
 }
 
 function repoPage(repo: string): string {

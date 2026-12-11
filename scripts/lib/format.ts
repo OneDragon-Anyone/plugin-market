@@ -9,3 +9,8 @@ export function formatSize(size: number): string {
   const readable = size < MB ? `${(size / KB).toFixed(1)} KB` : `${(size / MB).toFixed(1)} MB`;
   return `${size} bytes（${readable}）`;
 }
+
+/** 带代码样式的链接：点名和地址合成一个链接 */
+export function linked(text: string, url: string): string {
+  return `[\`${text}\`](${url})`;
+}

@@ -35,11 +35,13 @@ const REPO_FIELDS = `
       nodes {
         databaseId
         tagName
+        name
         isDraft
         isPrerelease
         immutable
         createdAt
         publishedAt
+        updatedAt
         descriptionHTML
         tagCommit { oid }
         releaseAssets(first: ${ASSET_WINDOW}) {
@@ -74,11 +76,13 @@ interface RawAsset {
 interface RawRelease {
   databaseId: number;
   tagName: string;
+  name: string | null;
   isDraft: boolean;
   isPrerelease: boolean;
   immutable: boolean;
   createdAt: string;
   publishedAt: string | null;
+  updatedAt: string;
   descriptionHTML: string | null;
   tagCommit: { oid: string } | null;
   releaseAssets: { nodes: RawAsset[] };
@@ -141,6 +145,8 @@ function toGhRelease(raw: RawRelease, fullName: string): GhRelease {
     immutable: raw.immutable,
     created_at: raw.createdAt,
     published_at: raw.publishedAt,
+    name: raw.name,
+    updated_at: raw.updatedAt,
     body_html: raw.descriptionHTML ?? undefined,
     assets: raw.releaseAssets.nodes.map((asset) => toGhAsset(asset, fullName, raw.tagName)),
     commit: raw.tagCommit?.oid
