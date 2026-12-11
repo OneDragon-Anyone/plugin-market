@@ -133,6 +133,10 @@ export interface GhRelease {
   immutable?: boolean;
   created_at: string;
   published_at: string | null;
+  /** 发布标题：不进站点索引，但改动会让探测器触发构建 */
+  name?: string | null;
+  /** release 最后编辑时间：标题等索引外字段的改动只能从这里看出来 */
+  updated_at?: string;
   body_html?: string;
   assets: GhAsset[];
   /** tag 指向的提交：批量取数时一起拿回来，新版本收录就不用再单独查一次 */

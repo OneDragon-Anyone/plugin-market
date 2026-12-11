@@ -69,6 +69,45 @@ export interface LockRelease {
   revokedReason?: "asset_changed" | "missing_asset";
 }
 
+/** 上次观察到的仓库状态：构建摘要据此说明变化，不参与发布决策 */
+export interface ObservedRepo {
+  /** 当前的 owner/name：改名后就与数据源里写的不一致了 */
+  fullName: string;
+  archived: boolean;
+  fork: boolean;
+  private: boolean;
+}
+
+/** 上次观察到的 release：构建摘要据此说明变化，不参与发布决策 */
+export interface ObservedRelease {
+  releaseId: number;
+  /** 发布标题：索引不展示，但改动会触发构建 */
+  name: string;
+  bodyHash: string;
+  /** 安装包以外的附件指纹：多传或删掉资料也会让指纹变化 */
+  assetsHash: string;
+  prerelease: boolean;
+  immutable: boolean;
+  publishedAt: string;
+  /** GitHub 最后编辑时间：其它字段都没变时用来兜底说明 */
+  updatedAt: string;
+  /** tag 当前指向的提交：与收录时不同说明 tag 被移动过 */
+  tagCommit: string;
+  /** 安装包（`<id>.zip`）的名称、大小与摘要指纹：重传、替换、删除都靠它判断；旧记录没有 */
+  zipHash?: string;
+  /** 安装包摘要原文：同内容重传时用来说明内容一致 */
+  zipDigest?: string;
+  /** 暂时从列表里消失：再出现时说明一句 */
+  absent?: boolean;
+}
+
+/** 一个插件上次观察到的上游状态 */
+export interface Observed {
+  repo: ObservedRepo;
+  /** 按 tag 记录，含未收录与已下架版本 */
+  releases: Record<string, ObservedRelease>;
+}
+
 /** 校验没通过的版本：同一份包不再下载复查，内容变了才重新校验 */
 interface LockRejection {
   /** 被拒那份包的身份与哈希：重传原样包不重复下载，重建后哈希不同才重新校验 */
@@ -102,6 +141,14 @@ export interface LockPlugin {
   rejectedPublishedAt?: string;
   /** issue 关掉之后记下的记号 免得每轮重复关 */
   rejectedResolved?: boolean;
+  /** 已经提醒过解析不到提交的 tag：只提醒一次，能解析到提交后清掉 */
+  unresolvedNotified?: string[];
+  /** 已经说明过掉出 50 条窗口的已收录版本：只说明一次，回到窗口内清掉 */
+  windowedNotified?: string[];
+  /** 已经提醒过封禁的账号：账号解封后清掉 */
+  bannedOwner?: string;
+  /** 上次观察到的仓库与版本状态：只用来解释这次构建改了什么 */
+  observed?: Observed;
 }
 
 type Lock = Record<string, LockPlugin>;
