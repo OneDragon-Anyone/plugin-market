@@ -13,11 +13,15 @@ import { notifyRevoked } from "./issues/revoked";
 import { notifyRejected, type RejectedNotice } from "./issues/rejected";
 import { carryOver, fallbackEntry, previousEntry } from "./lib/fallback";
 import {
+  absentAssetDetail,
   acceptedLine,
   adoptedLine,
   bannedOwnerLine,
+  changedAssetDetail,
   goneLine,
+  pulledLine,
   rejectedLine,
+  RELEASE_GONE_TEXT,
   reportChanges,
   revokedLine,
   uncertainLine,
@@ -262,7 +266,7 @@ function planReleases(
       // 下架就是终局：附件传回来也不再收录
       if (locked.revokedAt) continue;
       if (!asset) {
-        decisions.push({ kind: "revoke", tag, code: "missing_asset", detail: `${assetName} 已从 release 中删除` });
+        decisions.push({ kind: "revoke", tag, code: "missing_asset", detail: absentAssetDetail(assetName) });
         continue;
       }
       // id 没变说明附件没换过，内容必然一致
@@ -272,7 +276,7 @@ function planReleases(
         // 哈希一致，只是重传了同一份包，认下新 id 才能继续统计下载量
         decisions.push({ kind: "adopt", tag, assetId: assetKey(asset) });
       } else {
-        decisions.push({ kind: "revoke", tag, code: "asset_changed", detail: `${assetName} 的内容在收录后变了` });
+        decisions.push({ kind: "revoke", tag, code: "asset_changed", detail: changedAssetDetail(assetName) });
       }
       continue;
     }
@@ -465,12 +469,12 @@ async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
     if (found) {
       job.releases.push(found);
       if (!(lock.windowedNotified ?? []).includes(tag)) {
-        lines.push(`- ℹ️ \`${entry.id}\` ${tag} 不在本次列表里，已单独补拉`);
+        lines.push(pulledLine(entry.id, tag));
         lock.windowedNotified = [...(lock.windowedNotified ?? []), tag];
       }
       continue;
     }
-    revokeRelease(ctx, entry.id, tag, locked, "missing_asset", `${tag} 的 release 已删除或转为草稿`, warnings, lines);
+    revokeRelease(ctx, entry.id, tag, locked, "missing_asset", RELEASE_GONE_TEXT, warnings, lines);
   }
 
   // 未收录或已下架的版本掉出列表没人会去探：悄悄消失还是被删，摘要里得说清楚，
@@ -624,7 +628,7 @@ function rejectRelease(
   lock.rejected[tag] = { assetId: rejection.assetId, code: rejection.code, message: rejection.message };
   if (rejection.sha256 !== null) lock.rejected[tag].sha256 = rejection.sha256;
   warnings.push({ code: rejection.code, message: rejection.message, version: rejection.version });
-  lines.push(rejectedLine(entryId, tag, rejection.code, rejection.message));
+  lines.push(rejectedLine(entryId, tag, rejection.message));
 }
 
 /** 发布时间取不到时回落到创建时间 */
@@ -648,7 +652,7 @@ function revokeRelease(
     release.revokedReason = code;
   }
   warnings.push({ code, message: `${detail}，该版本已下架`, version: release.version });
-  lines.push(revokedLine(entryId, tag, code, detail));
+  lines.push(revokedLine(entryId, tag, detail));
 }
 
 // ---- readme：只拉缓存失效的那些 ----

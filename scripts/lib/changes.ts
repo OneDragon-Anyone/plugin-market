@@ -3,7 +3,6 @@
  * 校验未过，以及列表里各版本和仓库状态相对上一轮的变化。只解释变化，不参与发布决策。
  */
 
-import { type WarningCode } from "@/lib/types";
 import { linked } from "./format";
 import { type GhRelease, type RepoSummary, assetKey } from "./github-client";
 import { type LockPlugin, type Observed, type ObservedRelease } from "./lock";
@@ -19,12 +18,12 @@ export function adoptedLine(entryId: string, tag: string): string {
   return `- ♻️ \`${entryId}\` ${tag} 附件被重传，内容一致，继续收录`;
 }
 
-export function revokedLine(entryId: string, tag: string, code: "asset_changed" | "missing_asset", detail: string): string {
-  return `- ⛔ \`${entryId}\` ${tag} ${code}: ${detail}`;
+export function revokedLine(entryId: string, tag: string, detail: string): string {
+  return `- ⛔ \`${entryId}\` ${tag} 已下架: ${detail}`;
 }
 
-export function rejectedLine(entryId: string, tag: string, code: WarningCode, message: string): string {
-  return `- ❌ \`${entryId}\` ${tag} ${code}: ${message}`;
+export function rejectedLine(entryId: string, tag: string, message: string): string {
+  return `- ❌ \`${entryId}\` ${tag} 校验未通过: ${message}`;
 }
 
 export function unresolvedTagLine(entryId: string, tag: string): string {
@@ -47,8 +46,23 @@ export function windowLine(entryId: string, tag: string): string {
   return `- ℹ️ \`${entryId}\` ${tag} 已掉出 50 条版本窗口`;
 }
 
+export function pulledLine(entryId: string, tag: string): string {
+  return `- ℹ️ \`${entryId}\` ${tag} 不在本次列表里，已单独补拉`;
+}
+
 export function goneLine(entryId: string, tag: string): string {
-  return `- 🗑️ \`${entryId}\` ${tag} 的 release 已删除或转为草稿`;
+  return `- 🗑️ \`${entryId}\` ${tag} 的 ${RELEASE_GONE_TEXT}`;
+}
+
+/** 无 push 权限的 token 分不清草稿与删除，两种可能都要说 */
+export const RELEASE_GONE_TEXT = "release 已删除或转为草稿";
+
+export function absentAssetDetail(assetName: string): string {
+  return `${assetName} 已从 release 中删除`;
+}
+
+export function changedAssetDetail(assetName: string): string {
+  return `${assetName} 的内容在收录后变了`;
 }
 
 // ---- 观察行：相对上一轮看到了什么变化 ----
