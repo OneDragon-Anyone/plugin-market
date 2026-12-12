@@ -1,6 +1,7 @@
 /** 回落上一版索引：这一轮同步不了的插件沿用线上已有条目，统计值以 stats.json 为准。 */
 
 import { openStaleIssue } from "../issues/stale";
+import { linked } from "./format";
 import { type BuildContext, type BuiltPlugin, type LockPlugin } from "./lock";
 import { buildSources, githubAssetUrl, parseMirrors, type MirrorRepo } from "./mirror";
 import { errorMessage, requestTimeout } from "./runtime";
@@ -97,7 +98,7 @@ export async function fallbackEntry(
   if (stale && !lock.staleIssue) {
     lock.staleIssue = await openStaleIssue(entry, ctx.policy.repoUnreachableDays, ctx.issueTarget);
   }
-  lines.push(`- ⚠️ \`${entry.id}\` ${warning.code}: ${warning.message}${stale ? "（stale）" : ""}`);
+  lines.push(`- ⚠️ ${linked(entry.id, `https://github.com/${entry.repo}`)} ${warning.code}: ${warning.message}${stale ? "（stale）" : ""}`);
 
   const previous = await previousEntry(ctx, entry.id);
   if (!previous) return null;

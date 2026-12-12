@@ -185,7 +185,7 @@ async function planEntry(ctx: BuildContext, entry: MarketSourceEntry, load: Repo
   const lock = ctx.lock[entry.id];
 
   if (load.kind === "failed") {
-    lines.push(`- ❌ \`${entry.id}\` sync failed: ${load.error}`);
+    lines.push(`- ❌ ${linked(entry.id, repoPage(entry.repo))} sync failed: ${load.error}`);
     const previous = await previousEntry(ctx, entry.id);
     return { entry, lines, done: previous ? await carryOver(ctx, previous, parseMirrors(entry.mirror)) : null };
   }
@@ -209,7 +209,7 @@ async function planEntry(ctx: BuildContext, entry: MarketSourceEntry, load: Repo
   }
   if (ctx.policy.bannedUsers.includes(repo.owner.login)) {
     if (lock.bannedOwner !== repo.owner.login) {
-      lines.push(bannedOwnerLine(entry.id, repo.owner.login));
+      lines.push(bannedOwnerLine(entry.id, repo.html_url, repo.owner.login));
       lock.bannedOwner = repo.owner.login;
     }
     return { entry, lines, done: null };
@@ -221,7 +221,7 @@ async function planEntry(ctx: BuildContext, entry: MarketSourceEntry, load: Repo
   lock.repo = repo.full_name;
 
   const warnings: PluginWarning[] = [];
-  const decisions = planReleases(entry, load.releases, lock, ctx.policy.maxZipBytes);
+  const decisions = planReleases(entry, load.releases, lock, ctx.policy.maxZipBytes, repo.html_url);
   return {
     entry,
     lines,
@@ -249,7 +249,8 @@ function planReleases(
   entry: MarketSourceEntry,
   releases: GhRelease[],
   lock: LockPlugin,
-  maxZipBytes: number
+  maxZipBytes: number,
+  repoUrl: string
 ): Decision[] {
   const assetName = `${entry.id}.zip`;
   const ascending = [...releases].sort((a, b) => publishedAt(a).localeCompare(publishedAt(b)));
@@ -317,7 +318,7 @@ function planReleases(
     // tag 指向的提交定位不到，readme 与 changelog 的相对地址就无从补全，这一轮先不收
     const commit = release.commit ?? "";
     if (commit === "") {
-      decisions.push({ kind: "note", tag, text: unresolvedTagLine(entry.id, tag) });
+      decisions.push({ kind: "note", tag, text: unresolvedTagLine(entry.id, repoUrl, tag) });
       continue;
     }
     if (lock.unresolvedNotified?.includes(tag)) {
@@ -384,7 +385,7 @@ async function applyAll(ctx: BuildContext, plans: Plan[]): Promise<Outcome[]> {
       const tail = await applyJob(ctx, job);
       if (tail) outcome.tail = tail;
     } catch (error) {
-      outcome.lines.push(`- ❌ \`${plan.entry.id}\` sync failed: ${errorMessage(error)}`);
+      outcome.lines.push(`- ❌ ${linked(plan.entry.id, job.repo.html_url)} sync failed: ${errorMessage(error)}`);
       const previous = await previousEntry(ctx, plan.entry.id);
       if (previous) outcome.plugin = await carryOver(ctx, previous, job.mirrors);
     }
@@ -407,13 +408,13 @@ async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
         const previous: unknown = release.assetId;
         release.assetId = decision.assetId;
         if (typeof previous !== "number") {
-          lines.push(adoptedLine(entry.id, decision.tag));
+          lines.push(adoptedLine(entry.id, job.repo.html_url, decision.tag));
         }
         break;
       }
       case "revoke":
         handled.add(decision.tag);
-        revokeRelease(ctx, entry.id, decision.tag, lock.releases[decision.tag], decision.code, decision.detail, warnings, lines);
+        revokeRelease(ctx, entry.id, job.repo.html_url, decision.tag, lock.releases[decision.tag], decision.code, decision.detail, warnings, lines);
         break;
       case "warn":
         warnings.push({ code: decision.code, message: decision.message, version: decision.version });
@@ -432,7 +433,7 @@ async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
           code: decision.code,
           message: decision.message,
           version: decision.version
-        }, warnings, lines, entry.id);
+        }, warnings, lines, entry.id, job.repo.html_url);
         break;
       case "accept":
         handled.add(decision.tag);
@@ -462,19 +463,19 @@ async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
       found = await github<GhRelease>(`/repos/${job.repo.full_name}/releases/tags/${tag}`);
     } catch (error) {
       if (!(error instanceof GitHubError && error.status === 404)) {
-        lines.push(uncertainLine(entry.id, tag, errorMessage(error)));
+        lines.push(uncertainLine(entry.id, job.repo.html_url, tag, errorMessage(error)));
         continue;
       }
     }
     if (found) {
       job.releases.push(found);
       if (!(lock.windowedNotified ?? []).includes(tag)) {
-        lines.push(pulledLine(entry.id, tag));
+        lines.push(pulledLine(entry.id, job.repo.html_url, tag));
         lock.windowedNotified = [...(lock.windowedNotified ?? []), tag];
       }
       continue;
     }
-    revokeRelease(ctx, entry.id, tag, locked, "missing_asset", RELEASE_GONE_TEXT, warnings, lines);
+    revokeRelease(ctx, entry.id, job.repo.html_url, tag, locked, "missing_asset", RELEASE_GONE_TEXT, warnings, lines);
   }
 
   // 未收录或已下架的版本掉出列表没人会去探：悄悄消失还是被删，摘要里得说清楚，
@@ -487,11 +488,11 @@ async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
       found = true;
     } catch (error) {
       if (!(error instanceof GitHubError && error.status === 404)) {
-        lines.push(uncertainLine(entry.id, tag, errorMessage(error)));
+        lines.push(uncertainLine(entry.id, job.repo.html_url, tag, errorMessage(error)));
         continue;
       }
     }
-    lines.push(found ? windowLine(entry.id, tag) : goneLine(entry.id, tag));
+    lines.push(found ? windowLine(entry.id, job.repo.html_url, tag) : goneLine(entry.id, job.repo.html_url, tag));
   }
 
   const live = new Map(job.releases.map((release) => [release.tag_name, release]));
@@ -513,7 +514,7 @@ async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
       log: (line) => lines.push(line)
     });
   } catch (error) {
-    lines.push(`- ⚠️ \`${entry.id}\` 下架通知发送失败: ${errorMessage(error)}`);
+    lines.push(`- ⚠️ ${linked(entry.id, job.repo.html_url)} 下架通知发送失败: ${errorMessage(error)}`);
   }
 
   // 只提醒最新一版：初次收录回溯历史时，老版本被拒是常态，不值得挨个喊
@@ -535,11 +536,11 @@ async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
       log: (line) => lines.push(line)
     });
   } catch (error) {
-    lines.push(`- ⚠️ \`${entry.id}\` 校验未通过通知发送失败: ${errorMessage(error)}`);
+    lines.push(`- ⚠️ ${linked(entry.id, job.repo.html_url)} 校验未通过通知发送失败: ${errorMessage(error)}`);
   }
 
   if (accepted.length === 0) {
-    lines.push(unpublishedLine(entry.id));
+    lines.push(unpublishedLine(entry.id, job.repo.html_url));
     return null;
   }
 
@@ -577,7 +578,7 @@ async function acceptRelease(
   if (!checked) throw new Error(`missing validation result for ${tag}`);
 
   const reject = (code: WarningCode, message: string) =>
-    rejectRelease(lock, tag, { assetId: assetKey(asset), sha256: checked.check.sha256, code, message, version }, warnings, lines, entry.id);
+    rejectRelease(lock, tag, { assetId: assetKey(asset), sha256: checked.check.sha256, code, message, version }, warnings, lines, entry.id, job.repo.html_url);
 
   const { check, coverStem } = checked;
   if (!check.result.ok) {
@@ -623,12 +624,13 @@ function rejectRelease(
   rejection: { assetId: string; sha256: string | null; code: WarningCode; message: string; version: string },
   warnings: PluginWarning[],
   lines: string[],
-  entryId: string
+  entryId: string,
+  repoUrl: string
 ): void {
   lock.rejected[tag] = { assetId: rejection.assetId, code: rejection.code, message: rejection.message };
   if (rejection.sha256 !== null) lock.rejected[tag].sha256 = rejection.sha256;
   warnings.push({ code: rejection.code, message: rejection.message, version: rejection.version });
-  lines.push(rejectedLine(entryId, tag, rejection.message));
+  lines.push(rejectedLine(entryId, repoUrl, tag, rejection.message));
 }
 
 /** 发布时间取不到时回落到创建时间 */
@@ -640,6 +642,7 @@ function publishedAt(release: GhRelease): string {
 function revokeRelease(
   ctx: BuildContext,
   entryId: string,
+  repoUrl: string,
   tag: string,
   release: LockRelease,
   code: "asset_changed" | "missing_asset",
@@ -652,7 +655,7 @@ function revokeRelease(
     release.revokedReason = code;
   }
   warnings.push({ code, message: `${detail}，该版本已下架`, version: release.version });
-  lines.push(revokedLine(entryId, tag, detail));
+  lines.push(revokedLine(entryId, repoUrl, tag, detail));
 }
 
 // ---- readme：只拉缓存失效的那些 ----
@@ -666,7 +669,7 @@ async function loadReadmes(outcomes: Outcome[]): Promise<void> {
     tail.readme.html = result.html;
     if (!result.cacheable) {
       // 网络类的失败不写缓存：写了就等于把这个偶发结果当成这版 readme 的定论
-      tail.lines.push(`- ⚠️ \`${tail.entry.id}\` readme 拉取失败，本轮留空，下轮重试`);
+      tail.lines.push(`- ⚠️ ${linked(tail.entry.id, tail.repo.html_url)} readme 拉取失败，本轮留空，下轮重试`);
       return;
     }
     // 缓存写不进去只影响下一轮要不要重拉，不能让整轮构建失败
@@ -674,7 +677,7 @@ async function loadReadmes(outcomes: Outcome[]): Promise<void> {
       await writeReadmeCache(tail.entry.id, result.html);
       tail.lock.readmeCommit = commit;
     } catch (error) {
-      tail.lines.push(`- ⚠️ \`${tail.entry.id}\` readme 缓存写入失败（${errorMessage(error)}），下轮重试`);
+      tail.lines.push(`- ⚠️ ${linked(tail.entry.id, tail.repo.html_url)} readme 缓存写入失败（${errorMessage(error)}），下轮重试`);
     }
   });
 }
