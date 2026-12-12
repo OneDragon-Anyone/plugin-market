@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { upstreamFingerprint } from "../../../scripts/lib/upstream";
+import { upstreamFingerprint } from "../../../shared/upstream";
 
 interface Calls {
   index: number;

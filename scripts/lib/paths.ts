@@ -2,7 +2,7 @@
 
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { UPSTREAM_STATE_FILE } from "./upstream";
+import { UPSTREAM_STATE_FILE } from "../../shared/upstream";
 
 /** 代码仓根：本文件在 scripts/lib/ 下，往上两层 */
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");

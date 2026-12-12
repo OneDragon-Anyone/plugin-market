@@ -10,7 +10,7 @@ import { type GhAsset, type GhRelease, type RepoSummary, GitHubError, github, or
 import { graphql } from "./github-graphql";
 import { githubAssetUrl } from "./mirror";
 import { errorMessage } from "./runtime";
-import { upstreamFingerprint, upstreamRepoSelection, type UpstreamAssetNode, type UpstreamReleaseNode, type UpstreamRepoNode } from "./upstream";
+import { upstreamFingerprint, upstreamRepoSelection, type UpstreamAssetNode, type UpstreamReleaseNode, type UpstreamRepoNode } from "../../shared/upstream";
 
 // ---- 查询与窗口 ----
 

@@ -37,7 +37,7 @@ import { sortPlugins, writeApi, writeJson } from "./lib/index-writer";
 import { createBuildContext, readLock, type BuiltPlugin, type LockPlugin, type BuildContext, type LockRelease } from "./lib/lock";
 import { checkEntries, readEntryFiles, readPolicy } from "./lib/market";
 import { lockUpstreamPath } from "./lib/paths";
-import { UPSTREAM_FINGERPRINT_VERSION, type UpstreamState } from "./lib/upstream";
+import { UPSTREAM_FINGERPRINT_VERSION, type UpstreamState } from "../shared/upstream";
 import { buildSources, githubAssetUrl, parseMirrors, type MirrorRepo } from "./lib/mirror";
 import { fetchReadme, planReadme, pruneReadmeCache, writeReadmeCache, type ReadmePlan } from "./lib/readme";
 import { loadRepoData, type RepoLoad } from "./lib/repo-data";

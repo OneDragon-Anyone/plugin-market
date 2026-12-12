@@ -4,7 +4,7 @@
  * 该工作流已有构建在排队或运行时跳过这一轮，避免和 push 触发的构建撞在一起。
  */
 
-import { UPSTREAM_FINGERPRINT_VERSION, UPSTREAM_STATE_FILE, upstreamFingerprint, upstreamRepoSelection, type UpstreamRepoNode, type UpstreamState } from "../../../scripts/lib/upstream";
+import { UPSTREAM_FINGERPRINT_VERSION, UPSTREAM_STATE_FILE, upstreamFingerprint, upstreamRepoSelection, type UpstreamRepoNode, type UpstreamState } from "../../../shared/upstream";
 
 interface Env {
   /** 每个仓库一份数据指纹，只用于防重复触发，不参与收录判断 */
