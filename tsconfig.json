@@ -5,6 +5,6 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["src", "scripts", ".astro/types.d.ts"],
+  "include": ["src", "scripts", "shared", ".astro/types.d.ts"],
   "exclude": ["dist"]
 }

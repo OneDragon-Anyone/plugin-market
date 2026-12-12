@@ -10,45 +10,22 @@ import { type GhAsset, type GhRelease, type RepoSummary, GitHubError, github, or
 import { graphql } from "./github-graphql";
 import { githubAssetUrl } from "./mirror";
 import { errorMessage } from "./runtime";
+import { upstreamFingerprint, upstreamRepoSelection, type UpstreamAssetNode, type UpstreamReleaseNode, type UpstreamRepoNode } from "../../shared/upstream";
 
 // ---- 查询与窗口 ----
 
 /** GitHub 单次查询 10 秒上限；20 个仓库一批，点数与报文都留了余量 */
 const BATCH_SIZE = 20;
-/** release 窗口：一页 50 个版本，与站点展示的版本上限同量级 */
-const RELEASE_WINDOW = 50;
-/** 附件窗口：一个 release 的附件数是个位数，50 足够覆盖 */
-const ASSET_WINDOW = 50;
 /** 502/504 是 GitHub 执行超时，退避一次再试 */
 const RETRY_DELAY_MS = 1_000;
 
-const REPO_FIELDS = `
-    databaseId
-    nameWithOwner
-    url
-    isPrivate
-    isArchived
-    isFork
-    stargazerCount
-    owner { login url }
-    releases(first: ${RELEASE_WINDOW}, orderBy: { field: CREATED_AT, direction: DESC }) {
-      nodes {
-        databaseId
-        tagName
-        name
-        isDraft
-        isPrerelease
-        immutable
-        createdAt
-        publishedAt
-        updatedAt
-        descriptionHTML
-        tagCommit { oid }
-        releaseAssets(first: ${ASSET_WINDOW}) {
-          nodes { id name size downloadCount digest }
-        }
-      }
-    }`;
+/** 指纹字段与窗口来自共用口径，这里只补构建自己需要的字段 */
+const REPO_FIELDS = upstreamRepoSelection({
+  repo: "url stargazerCount",
+  owner: "url",
+  release: "name descriptionHTML",
+  asset: "downloadCount"
+});
 
 interface RepoRequest {
   id: string;
@@ -58,43 +35,25 @@ interface RepoRequest {
 
 /** 一次取数的结果：拿到、查不到、取数失败三种，后续处理各不相同 */
 export type RepoLoad =
-  | { kind: "ok"; repo: RepoSummary; releases: GhRelease[] }
+  | { kind: "ok"; repo: RepoSummary; releases: GhRelease[]; fingerprint: string }
   /** 仓库查不到：改名、转移、删除、转私有都会走到这里 */
   | { kind: "missing"; byName: RepoSummary | null }
   /** 查询本身失败（网络、服务端异常），仓库可能还好好的 */
   | { kind: "failed"; error: string };
 
-/** ReleaseAsset 只有 node id，没有 databaseId；数字 id 只有 REST 有 */
-interface RawAsset {
-  id: string;
-  name: string;
-  size: number;
+/** 指纹字段在 upstream 里定义，这里只补构建自己用到的字段 */
+interface RawAsset extends UpstreamAssetNode {
   downloadCount: number;
-  digest: string | null;
 }
 
-interface RawRelease {
-  databaseId: number;
-  tagName: string;
+interface RawRelease extends UpstreamReleaseNode {
   name: string | null;
-  isDraft: boolean;
-  isPrerelease: boolean;
-  immutable: boolean;
-  createdAt: string;
-  publishedAt: string | null;
-  updatedAt: string;
   descriptionHTML: string | null;
-  tagCommit: { oid: string } | null;
   releaseAssets: { nodes: RawAsset[] };
 }
 
-interface RawRepo {
-  databaseId: number;
-  nameWithOwner: string;
+interface RawRepo extends UpstreamRepoNode {
   url: string;
-  isPrivate: boolean;
-  isArchived: boolean;
-  isFork: boolean;
   stargazerCount: number;
   owner: { login: string; url: string };
   releases: { nodes: RawRelease[] };
@@ -171,18 +130,21 @@ function toRepoSummary(raw: RawRepo): RepoSummary {
  * id 对不上就按 id 再查一次：改名要跟过去，被别人占了才停。
  */
 async function resolveSnapshot(entry: RepoRequest, raw: RawRepo): Promise<RepoLoad> {
-  const snapshot = toSnapshot(raw);
+  const snapshot = await toSnapshot(raw);
   if (snapshot.repo.id === entry.repoId) return snapshot;
   return await loadOne(entry);
 }
 
-/** 列表口径与 REST 那版一致：草稿与非 `v` 开头的 tag 都不算 */
-function toSnapshot(raw: RawRepo): Extract<RepoLoad, { kind: "ok" }> {
+/**
+ * 列表口径：草稿与非 `v` 开头的 tag 都不算。
+ * 指纹在这里算：它必须描述这一轮构建实际取到的数据。
+ */
+async function toSnapshot(raw: RawRepo): Promise<Extract<RepoLoad, { kind: "ok" }>> {
   const repo = toRepoSummary(raw);
   const releases = raw.releases.nodes
     .filter((release) => !release.isDraft && release.tagName.startsWith("v"))
     .map((release) => toGhRelease(release, repo.full_name));
-  return { kind: "ok", repo, releases };
+  return { kind: "ok", repo, releases, fingerprint: await upstreamFingerprint(raw) };
 }
 
 // ---- 查询 ----
