@@ -17,6 +17,8 @@ INDEX_URL = "https://zzz-plugin-data.onedragon-anyone.top/api/v1/plugins.json"
 DATA_REPO = "OneDragon-Anyone/zzz-plugin-data"
 WORKFLOW = "build-market.yml"
 REF = "master"
+# 构建把实际取到的上游指纹提交在这个分支
+LOCK_REF = "lock"
 # 组织 App od-plugins-admin，私钥走 wrangler secret GITHUB_APP_PRIVATE_KEY
 GITHUB_APP_ID = "6059199"
 GITHUB_APP_INSTALLATION_ID = "189033656"

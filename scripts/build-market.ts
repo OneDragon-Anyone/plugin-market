@@ -36,6 +36,8 @@ import { publishIndexMirror, readIndexTarget } from "./lib/index-mirror";
 import { sortPlugins, writeApi, writeJson } from "./lib/index-writer";
 import { createBuildContext, readLock, type BuiltPlugin, type LockPlugin, type BuildContext, type LockRelease } from "./lib/lock";
 import { checkEntries, readEntryFiles, readPolicy } from "./lib/market";
+import { lockUpstreamPath } from "./lib/paths";
+import { UPSTREAM_FINGERPRINT_VERSION, type UpstreamState } from "./lib/upstream";
 import { buildSources, githubAssetUrl, parseMirrors, type MirrorRepo } from "./lib/mirror";
 import { fetchReadme, planReadme, pruneReadmeCache, writeReadmeCache, type ReadmePlan } from "./lib/readme";
 import { loadRepoData, type RepoLoad } from "./lib/repo-data";
@@ -100,10 +102,30 @@ async function main(): Promise<void> {
   await writeApi(ctx, sorted);
   await publishIndexMirror(ctx);
   await writeJson(ctx.lockPath, ctx.lock);
+  await writeUpstreamState(active, loads);
 
   const summary = await renderSummary(ctx, sorted.length, entries.length);
   console.log(summary.text());
   await summary.write();
+}
+
+// ---- 上游指纹：供探测器判断变化是否已被构建带走 ----
+
+/**
+ * 记录这一轮实际取到的上游指纹，供探测器判断变化是否已被某次成功构建取到。
+ * 内容只跟上游数据有关：数据没变时文件不变，锁分支也不会多出提交。
+ */
+async function writeUpstreamState(entries: MarketSourceEntry[], loads: Map<string, RepoLoad>): Promise<void> {
+  const fingerprints: Record<string, string> = {};
+  for (const entry of entries) {
+    const load = loads.get(entry.id);
+    if (load?.kind === "ok") fingerprints[entry.repo] = load.fingerprint;
+  }
+  const state: UpstreamState = {
+    version: UPSTREAM_FINGERPRINT_VERSION,
+    fingerprints: Object.fromEntries(Object.entries(fingerprints).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+  };
+  await writeJson(lockUpstreamPath, state);
 }
 
 // ---- 单个插件的结果：取数与规划 ----

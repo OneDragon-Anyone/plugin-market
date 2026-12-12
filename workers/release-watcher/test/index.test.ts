@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
+import { upstreamFingerprint } from "../../../scripts/lib/upstream";
 
 interface Calls {
   index: number;
@@ -7,10 +8,11 @@ interface Calls {
   token: number;
   dispatch: number;
   runs: number;
+  state: number;
+  /** 锁分支上的上游指纹文件；null 表示还没写过 */
+  stateBody: unknown;
   /** 运行状态查询返回的第一条运行，测试里按需改 */
   runStatus: string;
-  runConclusion: string | null;
-  runStartedAt: string;
   auth: string;
   methods: string[];
   bodies: string[];
@@ -88,6 +90,11 @@ function repoFixture(repo: string, releases: ReleaseFixture[]) {
   };
 }
 
+/** 构建写进锁分支的指纹：夹具就是两端共用的节点形状，直接按同一口径算 */
+async function fingerprintOf(repo: ReturnType<typeof repoFixture>): Promise<string> {
+  return upstreamFingerprint(repo);
+}
+
 function makeEnv(key = appKeyPem) {
   const store = new Map<string, string>();
   const deleted: string[] = [];
@@ -110,6 +117,7 @@ function makeEnv(key = appKeyPem) {
     DATA_REPO: "one/data",
     WORKFLOW: "build-market.yml",
     REF: "master",
+    LOCK_REF: "lock",
     store,
     deleted
   };
@@ -122,9 +130,9 @@ function mockFetch(fixtures: Record<string, unknown>, status = { value: 204 }, r
     token: 0,
     dispatch: 0,
     runs: 0,
+    state: 0,
+    stateBody: null,
     runStatus: "completed",
-    runConclusion: "success",
-    runStartedAt: "2026-01-01T00:00:00Z",
     auth: "",
     methods: [],
     bodies: []
@@ -165,10 +173,13 @@ function mockFetch(fixtures: Record<string, unknown>, status = { value: 204 }, r
       calls.runs += 1;
       if (init?.redirect !== "manual") throw new Error(`查询构建状态必须自己跟跳转，实际 redirect=${init?.redirect}`);
       return Response.json({
-        workflow_runs: [
-          { status: calls.runStatus, conclusion: calls.runConclusion, run_started_at: calls.runStartedAt }
-        ]
+        workflow_runs: [{ status: calls.runStatus }]
       });
+    }
+    if (url.includes("/contents/sources.upstream.json")) {
+      calls.state += 1;
+      if (calls.stateBody === null) return new Response("not found", { status: 404 });
+      return Response.json(calls.stateBody);
     }
     throw new Error(`unexpected fetch: ${url}`);
   });
@@ -250,30 +261,52 @@ describe("release watcher", () => {
     await run(env);
     expect(env.store.has("pending-fingerprints-v1")).toBe(true);
 
-    // 观察到变化之后开跑的构建，读到的已经是新 release
-    calls.runStartedAt = new Date(Date.now() + 60_000).toISOString();
+    // 锁分支上没有指纹文件：构建还没写过，照常派发
     await run(env);
-    expect(calls.dispatch).toBe(0);
+    expect(calls.dispatch).toBe(1);
     expect(env.store.has("pending-fingerprints-v1")).toBe(false);
-    expect(env.deleted).toContain("pending-fingerprints-v1");
   });
 
-  it("覆盖构建失败时照常派发", async () => {
+  it("锁分支指纹版本不符时照常派发", async () => {
     const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
     const calls = mockFetch(fixtures);
     const env = makeEnv();
     await run(env);
 
-    fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
+    const changed = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
+    fixtures["a/b"] = changed;
     await run(env);
 
-    calls.runConclusion = "failure";
-    calls.runStartedAt = new Date(Date.now() + 60_000).toISOString();
+    calls.stateBody = {
+      version: 99,
+      fingerprints: { "a/b": await fingerprintOf(changed) }
+    };
     await run(env);
     expect(calls.dispatch).toBe(1);
   });
 
-  it("构建开跑早于变化时照常派发", async () => {
+  it("构建写下的指纹已覆盖这次变化时不再派发", async () => {
+    const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
+    const calls = mockFetch(fixtures);
+    const env = makeEnv();
+    await run(env);
+
+    const changed = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
+    fixtures["a/b"] = changed;
+    await run(env);
+    expect(env.store.has("pending-fingerprints-v1")).toBe(true);
+
+    // 那次构建在变化之后才取数，锁分支上写的已经是当前指纹
+    calls.stateBody = {
+      version: 1,
+      fingerprints: { "a/b": await fingerprintOf(changed) }
+    };
+    await run(env);
+    expect(calls.dispatch).toBe(0);
+    expect(env.store.has("pending-fingerprints-v1")).toBe(false);
+  });
+
+  it("锁分支指纹与当前上游不一致时照常派发", async () => {
     const fixtures: Record<string, unknown> = { "a/b": repoFixture("a/b", [{ tag: "v1" }]) };
     const calls = mockFetch(fixtures);
     const env = makeEnv();
@@ -282,8 +315,35 @@ describe("release watcher", () => {
     fixtures["a/b"] = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
     await run(env);
 
-    // 那次构建在变化被观察到之前就开跑了，读到的是旧数据
-    calls.runStartedAt = new Date(Date.now() - 60_000).toISOString();
+    // 写指纹的那次构建读到的还是旧状态
+    calls.stateBody = {
+      version: 1,
+      fingerprints: { "a/b": await fingerprintOf(repoFixture("a/b", [{ tag: "v1" }])) }
+    };
+    await run(env);
+    expect(calls.dispatch).toBe(1);
+  });
+
+  it("锁分支只覆盖部分变化时照常派发", async () => {
+    const fixtures: Record<string, unknown> = {
+      "a/b": repoFixture("a/b", [{ tag: "v1" }]),
+      "c/d": repoFixture("c/d", [{ tag: "v1" }])
+    };
+    const calls = mockFetch(fixtures);
+    const env = makeEnv();
+    await run(env);
+
+    const changedB = repoFixture("a/b", [{ tag: "v2" }, { tag: "v1" }]);
+    const changedD = repoFixture("c/d", [{ tag: "v2" }, { tag: "v1" }]);
+    fixtures["a/b"] = changedB;
+    fixtures["c/d"] = changedD;
+    await run(env);
+
+    // 只写下了其中一个仓库的指纹，不能当成整批变化都已取到
+    calls.stateBody = {
+      version: 1,
+      fingerprints: { "a/b": await fingerprintOf(changedB) }
+    };
     await run(env);
     expect(calls.dispatch).toBe(1);
   });

@@ -4,6 +4,8 @@
  * 该工作流已有构建在排队或运行时跳过这一轮，避免和 push 触发的构建撞在一起。
  */
 
+import { UPSTREAM_FINGERPRINT_VERSION, UPSTREAM_STATE_FILE, upstreamFingerprint, upstreamRepoSelection, type UpstreamRepoNode, type UpstreamState } from "../../../scripts/lib/upstream";
+
 interface Env {
   /** 每个仓库一份数据指纹，只用于防重复触发，不参与收录判断 */
   STATE: KVNamespace;
@@ -22,78 +24,20 @@ interface Env {
   WORKFLOW: string;
   /** 触发时使用的分支 */
   REF: string;
+  /** 构建提交上游指纹的锁分支 */
+  LOCK_REF: string;
 }
 
 /** 仓库全名 → 数据指纹 */
 type Seen = Record<string, string>;
 
-/** 待确认的指纹，附带第一次观察到这批变化的时间 */
-interface Pending {
-  at: string | null;
-  seen: Seen;
-}
-
 const STATE_KEY = "fingerprints-v1";
 /** 上一轮看到的指纹：连续两轮相同才派发，避免发布后的快速二次编辑各触发一次 */
 const PENDING_KEY = "pending-fingerprints-v1";
 const API = "https://api.github.com";
-/** 与构建的取数窗口保持一致，超过窗口的变化交给整点构建 */
-const RELEASE_WINDOW = 50;
-const ASSET_WINDOW = 50;
 
-const REPO_FIELDS = `
-    databaseId
-    nameWithOwner
-    isPrivate
-    isArchived
-    isFork
-    owner { login }
-    releases(first: ${RELEASE_WINDOW}, orderBy: { field: CREATED_AT, direction: DESC }) {
-      nodes {
-        databaseId
-        tagName
-        isDraft
-        isPrerelease
-        immutable
-        createdAt
-        publishedAt
-        updatedAt
-        tagCommit { oid }
-        releaseAssets(first: ${ASSET_WINDOW}) {
-          nodes { id name size digest }
-        }
-      }
-    }`;
-
-interface RawAsset {
-  id: string;
-  name: string;
-  size: number;
-  digest: string | null;
-}
-
-interface RawRelease {
-  databaseId: number | null;
-  tagName: string;
-  isDraft: boolean;
-  isPrerelease: boolean;
-  immutable: boolean;
-  createdAt: string;
-  publishedAt: string | null;
-  updatedAt: string;
-  tagCommit: { oid: string } | null;
-  releaseAssets: { nodes: RawAsset[] };
-}
-
-interface RawRepo {
-  databaseId: number;
-  nameWithOwner: string;
-  isPrivate: boolean;
-  isArchived: boolean;
-  isFork: boolean;
-  owner: { login: string };
-  releases: { nodes: RawRelease[] };
-}
+/** 指纹字段与窗口全部来自共用口径，和构建的查询同源 */
+const REPO_FIELDS = upstreamRepoSelection();
 
 export default {
   async scheduled(_controller, env, _ctx): Promise<void> {
@@ -110,7 +54,7 @@ export default {
     }
 
     // 新出现的仓库（新收录、改名）是 push 或整点构建的结果，只登记不再触发
-    if (!hasChanges(found, seen)) {
+    if (changesSince(found, seen).length === 0) {
       if (Object.keys(found).some((repo) => !(repo in seen))) await saveSeen(env.STATE, found, seen);
       // 变化在确认期间自己消失了（比如作者又改回去），待确认指纹跟着作废
       if (pending) await env.STATE.delete(PENDING_KEY);
@@ -119,7 +63,7 @@ export default {
 
     // 第一轮看到变化先按兵不动：release 发布后几十秒内常会被再编辑一次，
     // 等下一轮指纹仍然相同再派发，两次变化只建一次
-    if (!sameFingerprints(found, pending?.seen ?? null)) {
+    if (!sameFingerprints(found, pending)) {
       await savePending(env.STATE, found);
       return;
     }
@@ -129,8 +73,8 @@ export default {
     // 已有构建在排队或运行时不派发：这一轮不动指纹，下一分钟再看
     if (runs.some((run) => ACTIVE_RUN_STATUSES.has(run.status ?? ""))) return;
 
-    // 观察到变化之后已经有构建成功跑完，说明这批 release 已经被它抓走，不再补发
-    if (coveredBy(runs, pending?.at ?? null)) {
+    // 变化已经被某次成功构建写进锁分支时，不必再跑一遍空构建
+    if (await alreadyBuilt(env, token, found, seen)) {
       await saveSeen(env.STATE, found, seen);
       await env.STATE.delete(PENDING_KEY);
       return;
@@ -196,96 +140,81 @@ async function loadFingerprints(repos: string[], token: string): Promise<Seen> {
   });
   if (!res.ok) throw new Error(`GraphQL 查询失败：HTTP ${res.status}`);
 
-  const payload = (await res.json()) as { data?: Record<string, RawRepo | null>; errors?: unknown };
+  const payload = (await res.json()) as { data?: Record<string, UpstreamRepoNode | null>; errors?: unknown };
   if (!payload.data) throw new Error(`GraphQL 没有返回数据：${JSON.stringify(payload.errors ?? null)}`);
 
   const found: Seen = {};
   for (const [i, repo] of repos.entries()) {
     const raw = payload.data[`r${i}`];
     // 查不到的仓本轮跳过，指纹保持原样，下一轮再试
-    if (raw) found[repo] = await fingerprint(raw);
+    if (raw) found[repo] = await upstreamFingerprint(raw);
   }
   return found;
 }
 
-/**
- * 上游数据指纹：覆盖构建会读、且会进锁文件或站点的字段。
- * 指纹内字段变化才有派发权：release 增删或编辑（updatedAt）、附件增删改、
- * tag 提交、仓库归档/私有/fork/改名；非 v release 只有挤进窗口、
- * 把 v 版本挤出去时才会间接改变指纹。
- * 窗口外的版本、新出现的仓库、查不到的仓库，以及 readme、统计、镜像等
- * 都不在指纹里，只能在别的构建里顺带发现。
- * 不含 star 数和下载数——它们持续变化，刷新节奏交给整点构建。
- */
-async function fingerprint(raw: RawRepo): Promise<string> {
-  const releases = raw.releases.nodes
-    .filter((release) => !release.isDraft && release.tagName.startsWith("v"))
-    .map((release) => [
-      release.databaseId,
-      release.tagName,
-      release.isPrerelease,
-      release.immutable,
-      release.createdAt,
-      release.publishedAt,
-      release.updatedAt,
-      release.tagCommit?.oid ?? null,
-      release.releaseAssets.nodes.map((asset) => [asset.id, asset.name, asset.size, asset.digest])
-    ]);
-  const data = [
-    raw.databaseId,
-    raw.nameWithOwner,
-    raw.isPrivate,
-    raw.isArchived,
-    raw.isFork,
-    raw.owner.login,
-    releases
-  ];
-  return sha256(JSON.stringify(data));
-}
-
-async function sha256(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-/** 只比已经登记过的仓库：新仓库的出现本身已经是另一轮构建的结果 */
-function hasChanges(found: Seen, seen: Seen): boolean {
-  return Object.entries(found).some(([repo, fp]) => repo in seen && seen[repo] !== fp);
+/** 本轮相对上一次登记真的变了的仓库：新仓库的出现本身已经是另一轮构建的结果，不算变化 */
+function changesSince(found: Seen, seen: Seen): [string, string][] {
+  return Object.entries(found).filter(([repo, fp]) => repo in seen && seen[repo] !== fp);
 }
 
 async function saveSeen(kv: KVNamespace, found: Seen, seen: Seen): Promise<void> {
   await kv.put(STATE_KEY, JSON.stringify({ ...seen, ...found }));
 }
 
-async function loadPending(kv: KVNamespace): Promise<Pending | null> {
+async function loadPending(kv: KVNamespace): Promise<Seen | null> {
   const raw = await kv.get(PENDING_KEY);
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as Partial<Pending> & Seen;
-    // 旧值只存了指纹，没有时间：当作不知道什么时候看到的，退回按派发处理
-    if (parsed && typeof parsed === "object" && parsed.seen) {
-      return { at: typeof parsed.at === "string" ? parsed.at : null, seen: parsed.seen };
-    }
-    return { at: null, seen: parsed as Seen };
+    const parsed = JSON.parse(raw) as Seen & { seen?: Seen };
+    // 旧值外面包了一层 { at, seen }：时间已不参与判断，只取指纹
+    return parsed.seen ?? parsed;
   } catch {
     return null;
   }
 }
 
 async function savePending(kv: KVNamespace, found: Seen): Promise<void> {
-  await kv.put(PENDING_KEY, JSON.stringify({ at: new Date().toISOString(), seen: found } satisfies Pending));
+  await kv.put(PENDING_KEY, JSON.stringify(found));
 }
 
-/** 有没有一次成功的构建在观察到变化之后才开跑：那一次已经抓到这批 release */
-function coveredBy(runs: WorkflowRun[], since: string | null): boolean {
-  if (!since) return false;
-  const observed = Date.parse(since);
-  if (Number.isNaN(observed)) return false;
-  return runs.some((run) => {
-    if (run.conclusion !== "success" || !run.run_started_at) return false;
-    const started = Date.parse(run.run_started_at);
-    return !Number.isNaN(started) && started >= observed;
-  });
+/**
+ * 构建会把这一轮实际取到的上游指纹以文件形式提交到锁分支，提交与构建收尾同批完成。
+ * 变了的那几个仓库在记录里都对得上，说明这次变化已经被那次构建带走，不用再跑一遍空构建。
+ */
+async function alreadyBuilt(env: Env, token: string, found: Seen, seen: Seen): Promise<boolean> {
+  const state = await readUpstreamState(env, token);
+  if (!state || state.version !== UPSTREAM_FINGERPRINT_VERSION) return false;
+  if (!state.fingerprints || typeof state.fingerprints !== "object") return false;
+
+  const changed = changesSince(found, seen);
+  if (changed.length === 0) return false;
+  if (!changed.every(([repo, fp]) => state.fingerprints[repo] === fp)) return false;
+  console.log(`锁分支已确认这次变化：${changed.map(([repo]) => repo).join("、")}`);
+  return true;
+}
+
+/** 锁分支上的上游指纹；读不到按没有处理，下一轮再看 */
+async function readUpstreamState(env: Env, token: string): Promise<UpstreamState | null> {
+  const url = `${API}/repos/${env.DATA_REPO}/contents/${UPSTREAM_STATE_FILE}?ref=${encodeURIComponent(env.LOCK_REF)}`;
+  let res: Response;
+  try {
+    res = await getJson(url, token, "application/vnd.github.raw");
+  } catch (error) {
+    console.warn(`读取上游指纹失败：${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
+  // 文件还不存在是上线前的正常状态，不当作错误
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    console.warn(`读取上游指纹失败：HTTP ${res.status}`);
+    return null;
+  }
+  try {
+    return (await res.json()) as UpstreamState;
+  } catch {
+    console.warn("锁分支上的上游指纹不是合法 JSON");
+    return null;
+  }
 }
 
 /** 两份指纹是否完全一致：仓库集合相同，每个仓库的指纹也相同 */
@@ -302,14 +231,12 @@ const REDIRECT_CODES = [301, 307, 308];
 /** 运行列表里用到的字段 */
 interface WorkflowRun {
   status?: string;
-  conclusion?: string | null;
-  run_started_at?: string | null;
 }
 
 /** 排队、请求中、等待中、进行中：这些运行都会抓到同一批 release，不必再派发 */
 const ACTIVE_RUN_STATUSES = new Set(["queued", "requested", "waiting", "pending", "in_progress"]);
 
-/** 该工作流最近的几次运行，用来判断有没有构建正在跑、有没有已经覆盖这次变化 */
+/** 该工作流最近的几次运行，用来判断有没有构建正在跑 */
 async function listRuns(env: Env, token: string): Promise<WorkflowRun[]> {
   const url = `${API}/repos/${env.DATA_REPO}/actions/workflows/${env.WORKFLOW}/runs?per_page=5`;
   let res = await getJson(url, token);
@@ -319,12 +246,12 @@ async function listRuns(env: Env, token: string): Promise<WorkflowRun[]> {
   return data.workflow_runs ?? [];
 }
 
-function getJson(url: string, token: string): Promise<Response> {
+function getJson(url: string, token: string, accept = "application/vnd.github+json"): Promise<Response> {
   return fetch(url, {
     redirect: "manual",
     headers: {
       authorization: `bearer ${token}`,
-      accept: "application/vnd.github+json",
+      accept,
       "user-agent": "release-watcher-plugin-data",
       "x-github-api-version": "2022-11-28"
     }

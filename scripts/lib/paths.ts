@@ -2,6 +2,7 @@
 
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { UPSTREAM_STATE_FILE } from "./upstream";
 
 /** 代码仓根：本文件在 scripts/lib/ 下，往上两层 */
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -14,6 +15,8 @@ export const policyPath = join(dataDir, "market", "policy.json");
 /** 构建锁与封面：跟索引一起提交，默认落在代码仓的 .lock/ */
 export const lockDir = resolve(process.env.LOCK_DIR ?? join(rootDir, ".lock"));
 export const lockPath = join(lockDir, "sources.lock.json");
+/** 构建实际取到的上游指纹：探测器据此判断变化是不是已经被某个构建看到过 */
+export const lockUpstreamPath = join(lockDir, UPSTREAM_STATE_FILE);
 export const lockCoversDir = join(lockDir, "covers");
 /** readme 拉取结果的缓存：每个插件一份，随 commit 失效 */
 export const lockReadmeDir = join(lockDir, "readme");
