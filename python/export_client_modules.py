@@ -11,7 +11,7 @@
     uv export --frozen --no-dev --format requirements.txt -o reqs.txt
     uv pip install --target .client/site \\
         --python-platform x86_64-pc-windows-msvc --python-version 3.11 -r reqs.txt
-    python3 scripts/scan/export_client_modules.py --site-dir .client/site \\
+    python3 python/export_client_modules.py --site-dir .client/site \\
         --output build/client-modules.json --source "owner/repo@main" \\
         --dependency-root .client --dependency-files pyproject.toml,uv.lock
 """

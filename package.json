@@ -10,6 +10,7 @@
     "market:build": "tsx scripts/build-market.ts",
     "market:validate": "tsx scripts/validate-market.ts",
     "market:review": "tsx scripts/review-submission.ts",
+    "market:export": "tsx scripts/export-modules.ts",
     "check": "tsc --noEmit"
   },
   "dependencies": {

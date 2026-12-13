@@ -138,6 +138,24 @@ jobs:
           path: .tools
           persist-credentials: false
 
+      # 从 registry 装 package.json 指定的 pnpm；要排在 setup-node 之前，cache: pnpm 才找得到它
+      - uses: pnpm/action-setup@v6
+        if: steps.deps.outputs.changed == 'true'
+        with:
+          package_json_file: .tools/package.json
+
+      - uses: actions/setup-node@v6
+        if: steps.deps.outputs.changed == 'true'
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: .tools/pnpm-lock.yaml
+
+      - name: Install dependencies
+        if: steps.deps.outputs.changed == 'true'
+        working-directory: .tools
+        run: pnpm install --frozen-lockfile
+
       # 缓存只存 wheel，不存解包目录（按目标平台摊开的，没必要搬）
       - uses: astral-sh/setup-uv@v6
         if: steps.deps.outputs.changed == 'true'
@@ -181,22 +199,14 @@ jobs:
       # src 下的包没装进依赖（客户端是源码运行），包名从仓库目录列表取，脚本不猜
       - name: Export module list
         if: steps.deps.outputs.changed == 'true'
-        shell: bash
+        working-directory: .tools
         env:
-          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
           CLIENT_REF: ${{ steps.client.outputs.ref }}
-        run: |
-          extra=$(gh api "repos/$CLIENT_REPO/contents/src?ref=$CLIENT_REF" \
-            --jq '[.[] | select(.type=="dir") | .name] | join(",")')
-          # 解释器与解包目标同为 3.11：清单里的 python 字段和标准库判定都按客户端来
-          uv run --no-project --python 3.11 python \
-            .tools/scripts/scan/export_client_modules.py \
-            --site-dir .client/site \
-            --output build/client-modules.json \
-            --source "$CLIENT_REPO@$CLIENT_REF" \
-            --extra-roots "$extra" \
-            --dependency-root .client \
-            --dependency-files "$CLIENT_DEPENDENCY_FILES"
+          MARKET_DATA_DIR: ${{ github.workspace }}
+          # 导出要在客户端的 Python 环境里跑，runPython 按这个前缀起 uv；3.11 与解包目标一致，清单的标准库判定也按客户端来
+          PYTHON: uv run --no-project --python 3.11 python
+        run: pnpm market:export
 
       - name: Commit lock branch
         id: commit
