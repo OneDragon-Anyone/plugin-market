@@ -9,7 +9,7 @@
     "preview": "astro preview",
     "market:build": "tsx scripts/build-market.ts",
     "market:validate": "tsx scripts/validate-market.ts",
-    "market:bot": "tsx scripts/submission-bot.ts",
+    "market:review": "tsx scripts/review-submission.ts",
     "check": "tsc --noEmit"
   },
   "dependencies": {
