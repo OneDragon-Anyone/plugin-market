@@ -29,18 +29,24 @@ env:
   CLIENT_DEPENDENCY_FILES: ${{ inputs.client_dependency_files }}
 
 jobs:
+  # 生成与发布拆成两个 job：生成侧只读且不落凭证，第三方依赖拿不到写权限；
+  # 发布侧不装 node/pnpm、不跑生成代码，只校验形状再写 lock 分支
   export:
     # 与文件名、脚本名的干名一致；页面标题是「数据仓 job 名 / 这个名字」
     name: export-modules
     # 在 Linux 上按 Windows 目标平台解包：模块名要有文件才数得到，Windows 安装钩子也不跑
     runs-on: ubuntu-latest
-    # 提交 lock 分支归本 job；这里只能收窄数据仓授予的上限
+    # 这里只能收窄数据仓授予的上限；生成只要读，写权限仅给发布 job
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      changed: ${{ steps.deps.outputs.changed }}
     steps:
       # 清单要提交到数据仓的 lock 分支，且得排在 .tools 检出之前（检出会清掉未跟踪文件）
       - name: Checkout data repository
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       # client_ref 留空就跟着客户端仓库的默认分支走，改名、换主分支都不用回来改这里
       - name: Resolve client ref
@@ -138,6 +144,24 @@ jobs:
           path: .tools
           persist-credentials: false
 
+      # 从 registry 装 package.json 指定的 pnpm；要排在 setup-node 之前，cache: pnpm 才找得到它
+      - uses: pnpm/action-setup@v6
+        if: steps.deps.outputs.changed == 'true'
+        with:
+          package_json_file: .tools/package.json
+
+      - uses: actions/setup-node@v6
+        if: steps.deps.outputs.changed == 'true'
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: .tools/pnpm-lock.yaml
+
+      - name: Install dependencies
+        if: steps.deps.outputs.changed == 'true'
+        working-directory: .tools
+        run: pnpm install --frozen-lockfile
+
       # 缓存只存 wheel，不存解包目录（按目标平台摊开的，没必要搬）
       - uses: astral-sh/setup-uv@v6
         if: steps.deps.outputs.changed == 'true'
@@ -181,26 +205,103 @@ jobs:
       # src 下的包没装进依赖（客户端是源码运行），包名从仓库目录列表取，脚本不猜
       - name: Export module list
         if: steps.deps.outputs.changed == 'true'
+        working-directory: .tools
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CLIENT_REF: ${{ steps.client.outputs.ref }}
+          MARKET_DATA_DIR: ${{ github.workspace }}
+          # 导出要在客户端的 Python 环境里跑，runPython 按这个前缀起 uv；3.11 与解包目标一致，清单的标准库判定也按客户端来
+          PYTHON: uv run --no-project --python 3.11 python
+        run: pnpm market:export
+
+      # 清单不含代码，只有模块名与依赖文件哈希；作为 artifact 交给发布 job，生成环境到此为止
+      - name: Upload module list
+        if: steps.deps.outputs.changed == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: client-modules
+          path: build/client-modules.json
+          if-no-files-found: error
+
+      # 运行摘要在最后统一写：跳过、刷新、失败都能一眼看到这轮做了什么
+      - name: Write summary
+        if: always()
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
           CLIENT_REF: ${{ steps.client.outputs.ref }}
+          DEPS_OUTCOME: ${{ steps.deps.outcome }}
+          DEPS_CHANGED: ${{ steps.deps.outputs.changed }}
         run: |
-          extra=$(gh api "repos/$CLIENT_REPO/contents/src?ref=$CLIENT_REF" \
-            --jq '[.[] | select(.type=="dir") | .name] | join(",")')
-          # 解释器与解包目标同为 3.11：清单里的 python 字段和标准库判定都按客户端来
-          uv run --no-project --python 3.11 python \
-            .tools/scripts/scan/export_client_modules.py \
-            --site-dir .client/site \
-            --output build/client-modules.json \
-            --source "$CLIENT_REPO@$CLIENT_REF" \
-            --extra-roots "$extra" \
-            --dependency-root .client \
-            --dependency-files "$CLIENT_DEPENDENCY_FILES"
+          ref=${CLIENT_REF:-未解析}
+          deps=${CLIENT_DEPENDENCY_FILES:-pyproject.toml,uv.lock}
+          {
+            echo "## 模块导出"
+            echo
+            echo "- 客户端：\`$CLIENT_REPO@$ref\`"
+            echo "- 依赖文件：\`$deps\`"
+            if [ "$DEPS_OUTCOME" = "success" ] && [ "$DEPS_CHANGED" != "true" ]; then
+              echo "- 结果：依赖文件与上一份清单一致，跳过导出"
+            elif [ ! -f build/client-modules.json ]; then
+              echo "- 结果：刷新失败，依赖扫描继续用上一份清单"
+            else
+              count=$(python3 -c "import json;print(len(json.load(open('build/client-modules.json'))['modules']))")
+              echo "- 结果：清单已刷新，共 $count 个模块，交给发布 job"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Warn when refresh fails
+        if: failure()
+        shell: bash
+        run: echo "::warning::模块清单没能刷新，依赖扫描继续用上一份；客户端新增依赖后，新模块在清单更新前会被报成第三方包"
+
+  # 发布侧不装 node/pnpm、不跑生成代码；写权限只出现在这个 job 里
+  publish:
+    name: publish-modules
+    needs: export
+    if: needs.export.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout data repository
+        uses: actions/checkout@v6
+
+      - name: Download module list
+        uses: actions/download-artifact@v8
+        with:
+          name: client-modules
+          path: build
+
+      # 生成侧跑的是可能失陷的依赖代码，这里只按形状校验，挡住乱写与明显异常
+      - name: Validate module list
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import sys
+
+          with open("build/client-modules.json", encoding="utf-8") as fh:
+              data = json.load(fh)
+
+          modules = data.get("modules")
+          if not isinstance(modules, list) or not modules:
+              sys.exit("modules 必须是非空数组")
+          if not all(isinstance(name, str) and name for name in modules):
+              sys.exit("modules 里只能是非空字符串")
+          if len(modules) != len(set(modules)):
+              sys.exit("modules 有重复项")
+          dependencies = data.get("dependencies", {})
+          if not isinstance(dependencies, dict) or not all(
+              isinstance(key, str) and isinstance(value, str)
+              for key, value in dependencies.items()
+          ):
+              sys.exit("dependencies 必须是字符串到字符串的对象")
+
+          print(f"清单校验通过：{len(modules)} 个模块，{len(dependencies)} 个依赖文件")
+          PY
 
       - name: Commit lock branch
         id: commit
-        if: steps.deps.outputs.changed == 'true'
         shell: bash
         run: |
           git config user.name "github-actions[bot]"
@@ -238,41 +339,26 @@ jobs:
           fi
           echo "result=pushed" >> "$GITHUB_OUTPUT"
 
-      # 运行摘要在最后统一写：跳过、刷新、失败都能一眼看到这轮做了什么
       - name: Write summary
         if: always()
         shell: bash
         env:
-          CLIENT_REF: ${{ steps.client.outputs.ref }}
-          DEPS_OUTCOME: ${{ steps.deps.outcome }}
-          DEPS_CHANGED: ${{ steps.deps.outputs.changed }}
           COMMIT_OUTCOME: ${{ steps.commit.outcome }}
           COMMIT_RESULT: ${{ steps.commit.outputs.result }}
         run: |
-          ref=${CLIENT_REF:-未解析}
-          deps=${CLIENT_DEPENDENCY_FILES:-pyproject.toml,uv.lock}
           {
-            echo "## 模块导出"
+            echo "## 模块发布"
             echo
-            echo "- 客户端：\`$CLIENT_REPO@$ref\`"
-            echo "- 依赖文件：\`$deps\`"
-            if [ "$DEPS_OUTCOME" = "success" ] && [ "$DEPS_CHANGED" != "true" ]; then
-              echo "- 结果：依赖文件与上一份清单一致，跳过导出"
-            elif [ ! -f build/client-modules.json ]; then
-              echo "- 结果：刷新失败，依赖扫描继续用上一份清单"
+            if [ "$COMMIT_OUTCOME" != "success" ]; then
+              echo "- 结果：清单校验或提交失败，依赖扫描继续用上一份清单"
+            elif [ "$COMMIT_RESULT" = "pushed" ]; then
+              echo "- 结果：清单已提交到 lock 分支"
             else
-              count=$(python3 -c "import json;print(len(json.load(open('build/client-modules.json'))['modules']))")
-              if [ "$COMMIT_OUTCOME" != "success" ]; then
-                echo "- 结果：清单已刷新，共 $count 个模块，提交 lock 分支失败"
-              elif [ "$COMMIT_RESULT" = "pushed" ]; then
-                echo "- 结果：清单已刷新，共 $count 个模块，已提交到 lock 分支"
-              else
-                echo "- 结果：清单已刷新，共 $count 个模块，内容与上一份一致，未提交"
-              fi
+              echo "- 结果：清单与上一份一致，未提交"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Warn when refresh fails
+      - name: Warn when publish fails
         if: failure()
         shell: bash
-        run: echo "::warning::模块清单没能刷新，依赖扫描继续用上一份；客户端新增依赖后，新模块在清单更新前会被报成第三方包"
+        run: echo "::warning::模块清单没能发布，依赖扫描继续用上一份；客户端新增依赖后，新模块在清单更新前会被报成第三方包"

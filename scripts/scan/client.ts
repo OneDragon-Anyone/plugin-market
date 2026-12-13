@@ -3,10 +3,10 @@
  * 只在收录时扫一次，结论进收录 issue 的评论；之后发的版本不再复查。结果不落缓存。
  */
 
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { pythonDir } from "../lib/paths";
 import { lastJsonLine, runPython } from "../lib/python";
-const scannerPath = resolve(dirname(fileURLToPath(import.meta.url)), "scan_plugin.py");
+const scannerPath = join(pythonDir, "scan_plugin.py");
 
 interface ScanFinding {
   code: string;

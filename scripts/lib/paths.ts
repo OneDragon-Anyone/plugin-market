@@ -30,3 +30,6 @@ export const apiDir = resolve(process.env.MARKET_API_DIR ?? join(rootDir, "publi
 
 /** 工具仓检出目录：插件包校验脚本从这里取，构建摘要看的是同一个提交 */
 export const toolsDir = resolve(process.env.TOOLS_DIR ?? ".plugin-tools");
+
+/** 本仓的 Python 工具：插件扫描与模块导出，TS 侧以子进程调用 */
+export const pythonDir = join(rootDir, "python");

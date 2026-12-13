@@ -4,6 +4,8 @@
 
 本仓不绑定具体项目，同一份引擎被多个数据仓调用、各建各站；品牌由数据仓声明，代码只留中性默认值。
 
+本地开发与调试见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
 ## 目录结构
 
 ```text
@@ -16,42 +18,11 @@
 .github/actions/
 ├── site-url/                      # 站点地址与子路径归一
 └── resolve-tools-ref/             # 工具仓 ref 解析，留空取最新版本 tag
-scripts/                           # 构建、校验与机器人核心脚本 (TypeScript)
+scripts/                           # 各流水线入口与共用逻辑 (TypeScript)
+python/                            # 插件扫描与模块导出脚本 (Python)
 src/                               # 插件市场前端页面 (Astro + React + Fluent UI)
 workers/release-watcher/           # Cloudflare Worker：每分钟比对索引，变化稳定一轮后再触发构建；构建在跑或已覆盖这次变化时跳过
 ```
-
-## 本地开发与调试
-
-### 运行网页前端
-
-```shell
-pnpm install
-pnpm dev
-```
-
-提交页的预检也在这套前端里跑：按作者仓库的默认分支读取 `plugin.json`，只用于提前发现问题和填好 Issue，结论不写进 Issue；是否收录由审核机器人在提交后校验决定。
-
-### 本地构建与代码检查
-
-```shell
-pnpm check          # 类型检查
-pnpm build          # 前端打包构建
-```
-
-### 关联数据仓联调（可选）
-
-用真实数据构建测试时，把数据仓克隆到同级目录再运行：
-
-```shell
-# Windows PowerShell
-$env:GITHUB_TOKEN = (gh auth token)
-$env:MARKET_DATA_DIR = "../<数据仓目录>"
-$env:TOOLS_DIR = "../plugin-tools"
-pnpm market:build
-```
-
-产物写到站点目录的 `public/api/`（索引、统计与封面，按 API 版本分目录），该目录由构建生成、不入库。
 
 ## 构建流程
 

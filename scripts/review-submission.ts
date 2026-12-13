@@ -1,5 +1,5 @@
 /**
- * 收录机器人入口：处理 issue 事件、校验提交、开 PR，并在命令触发时发起构建。
+ * 提交审核入口：处理 issue 事件、校验提交、开 PR，并在命令触发时发起构建。
  * 运行契约、校验规则与事件分发都在这一个文件里。
  */
 
@@ -840,7 +840,7 @@ async function writeEntry(
 async function markValidated(ctx: BotContext, sha: string): Promise<void> {
   await github(`/repos/${ctx.marketRepo}/statuses/${sha}`, {
     method: "POST",
-    body: { state: "success", context: "market/validate", description: "Submission bot validated the release asset" }
+    body: { state: "success", context: "market/validate", description: "Submission review validated the release asset" }
   });
 }
 
