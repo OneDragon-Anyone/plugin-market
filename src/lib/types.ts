@@ -127,6 +127,7 @@ export interface PluginEntry {
   warnings: PluginWarning[];
   compatibility: PluginCompatibility;
   capabilities: PluginCapabilities;
+  /** 最新正式版；插件尚无正式版时回退为最新预发布版（prerelease 仍为 true），兼容只读 latest 的旧客户端。 */
   latest: PluginRelease | null;
   latestBeta: PluginRelease | null;
   releases: PluginRelease[];
