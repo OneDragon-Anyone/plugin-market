@@ -11,6 +11,7 @@
 
 import { notifyRevoked } from "./issues/revoked";
 import { notifyRejected, type RejectedNotice } from "./issues/rejected";
+import { notifyPrerelease } from "./issues/prerelease";
 import { carryOver, fallbackEntry, previousEntry } from "./lib/fallback";
 import {
   absentAssetDetail,
@@ -564,6 +565,19 @@ async function applyJob(ctx: BuildContext, job: Job): Promise<Tail | null> {
   if (accepted.length === 0) {
     lines.push(unpublishedLine(entry.id, job.repo.html_url));
     return null;
+  }
+
+  try {
+    await notifyPrerelease({
+      target: ctx.issueTarget,
+      entry,
+      repo: job.repo,
+      accepted,
+      lock,
+      log: (line) => lines.push(line)
+    });
+  } catch (error) {
+    lines.push(`- ⚠️ ${linked(entry.id, job.repo.html_url)} 正式版提醒发送失败: ${errorMessage(error)}`);
   }
 
   const latest = accepted.find((release) => !release.prerelease) ?? null;
