@@ -734,8 +734,7 @@ function finalize(tail: Tail): BuiltPlugin {
       defaultGroup: Boolean(manifest.defaultGroup),
       needNotify: Boolean(manifest.needNotify)
     },
-    // 尚无正式版时回退到 latestBeta，兼容只读 latest 的旧客户端；prerelease 仍为 true，新端可据此区分
-    latest: tail.latest ?? tail.latestBeta,
+    latest: tail.latest,
     latestBeta: tail.latestBeta,
     releases: tail.visible,
     updatedAt: [tail.latest, tail.latestBeta].filter(Boolean).map((release) => release!.publishedAt).sort().at(-1)!
