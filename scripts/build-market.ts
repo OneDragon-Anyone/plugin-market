@@ -12,6 +12,7 @@
 import { notifyRevoked } from "./issues/revoked";
 import { notifyRejected, type RejectedNotice } from "./issues/rejected";
 import { notifyPrerelease } from "./issues/prerelease";
+import { closeStaleIssue } from "./issues/stale";
 import { carryOver, fallbackEntry, previousEntry } from "./lib/fallback";
 import {
   absentAssetDetail,
@@ -239,8 +240,15 @@ async function planEntry(ctx: BuildContext, entry: MarketSourceEntry, load: Repo
   }
   delete lock.bannedOwner;
 
+  if (lock.staleIssue !== undefined) {
+    try {
+      await closeStaleIssue(entry, ctx.issueTarget, lock.staleIssue, (line) => lines.push(line));
+      delete lock.staleIssue;
+    } catch (error) {
+      lines.push(`- ⚠️ ${linked(entry.id, repo.html_url)} stale 通知关闭失败: ${errorMessage(error)}`);
+    }
+  }
   delete lock.unreachableSince;
-  delete lock.staleIssue;
   lock.repo = repo.full_name;
 
   const warnings: PluginWarning[] = [];

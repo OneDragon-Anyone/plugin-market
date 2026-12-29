@@ -28,22 +28,22 @@ interface RejectedNoticeOptions {
   log: (line: string) => void;
 }
 
+const FIX_ADVICE = "请按上面的提示修改后重新发布，或者直接删掉对应的 release。";
+
 function buildBody(repo: RepoSummary, id: string, lines: RejectedNotice[]): string {
   const head =
     lines.length === 1
-      ? `[\`${id}\`](${repo.html_url}) 的 \`${lines[0].tag}\` 没有通过校验，这个版本不会出现在插件市场。`
-      : `[\`${id}\`](${repo.html_url}) 有 ${lines.length} 个版本没有通过校验，都没有出现在插件市场。`;
+      ? `@${repo.owner.login} 你好，[\`${id}\`](${repo.html_url}) 的 \`${lines[0].tag}\` 校验没通过，暂时没法在插件市场下载，其他已收录的版本不受影响。`
+      : `@${repo.owner.login} 你好，[\`${id}\`](${repo.html_url}) 有 ${lines.length} 个版本校验没通过，暂时没法在插件市场下载，其他已收录的版本不受影响。`;
 
   return [
-    `@${repo.owner.login} 你好`,
-    "",
     head,
     "",
     ...lines.map((line) => `- \`${line.tag}\`　${line.message}`),
     "",
-    "改好之后重新发一个版本，通过检验后，这条 issue 会自动关闭。",
+    FIX_ADVICE,
     "",
-    "市场上其他已收录的版本不受影响。"
+    "等下一次检查通过后，这条 issue 会自动关闭。"
   ].join("\n");
 }
 
@@ -62,11 +62,13 @@ export async function notifyRejected(options: RejectedNoticeOptions): Promise<vo
         target,
         lock.rejectedIssue,
         [
-          `又有 ${fresh.length} 个版本没有通过校验，市场不收录：`,
+          `又有 ${fresh.length} 个版本校验没通过，暂时没法在插件市场下载：`,
           "",
           ...fresh.map((line) => `- \`${line.tag}\`　${line.message}`),
           "",
-          "改好之后重新发一个版本，通过检验后，这条 issue 会自动关闭。"
+          FIX_ADVICE,
+          "",
+          "等下一次检查通过后，这条 issue 会自动关闭。"
         ].join("\n")
       );
       if (appended) {
