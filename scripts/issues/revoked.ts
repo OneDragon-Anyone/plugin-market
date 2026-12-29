@@ -76,46 +76,26 @@ function buildRevokedBody(
   listed: boolean
 ): string {
   const total = lines.length;
-  const broken = lines.filter((line) => line.kind === "changed" || line.kind === "unknown").length;
   // 插件名直接链到作者仓库 省得他再自己找一遍
   const name = `[${entry.id}](${repo.html_url})`;
-  let intro: string;
-  if (broken === total) {
-    intro = `${name} 有 ${total} 个版本的安装包在收录后被动过，内容和市场记录对不上。客户端安装时会核对 sha256，对不上就装不了，所以这些版本已经下架。`;
-  } else if (broken > 0) {
-    intro = `${name} 有 ${total} 个版本的安装包在收录后被动过，其中 ${broken} 个的内容和市场记录对不上。客户端安装时会核对 sha256，对不上就装不了，所以这些版本已经下架。`;
-  } else {
-    intro = `${name} 有 ${total} 个版本的安装包在收录后被动过，市场已经不再展示这些版本。`;
-  }
+  // 插件整条消失时没有「其他版本」可言
+  const impact = listed ? "其他已收录的版本不受影响。" : "";
+  const intro = `${name} 有 ${total} 个版本已经下架，用户暂时没法下载安装，因为这些版本收录后安装包又被重新上传或删掉了，客户端会拒绝安装。${impact}`;
 
   // 附件还挂在 releases 页上 才值得劝他删掉；整个 release 都没了的没什么可删
   const cleanup = lines.some((line) => line.kind !== "deleted");
-  // 插件整条消失时没有「其他版本」可言 只说以后的
-  const scope = listed ? "其他已收录的版本" : "以后收录的版本";
+  const cleanupNote = cleanup
+    ? `请把上面列出的这几个版本从 [releases 页](${repo.html_url}/releases) 上删掉。`
+    : "";
 
   return [
-    `@${repo.owner.login} 你好`,
-    "",
-    intro,
+    `@${repo.owner.login} 你好，${intro}${offlineNote(listed)}`,
     "",
     ...lines.map((line) => line.text),
     "",
-    ...(cleanup
-      ? [
-          `上面列出的这几个版本已经无法恢复，建议把它们从 [releases 页](${repo.html_url}/releases) 上删掉。`,
-          "",
-          "市场会定期核对，确认都删掉之后，这条 issue 将自动关闭。",
-          "",
-          "想继续更新的话，往后发新版本就行，内部版本号比上一个大，市场会自动收录。"
-        ]
-      : [
-          "这些版本恢复不了 —— GitHub 上已经没有它们了，市场也不再展示。",
-          "",
-          "想继续更新的话，往后发新版本就行，内部版本号比上一个大，市场会自动收录。"
-        ]),
-    ...paragraph(offlineNote(listed)),
+    `${cleanupNote}请不要直接修改已经收录版本的安装包，需要调整安装包的话，请发布新版本。`,
     "",
-    `${scope}，安装包可以不用删；删掉或者拿新包盖掉，对应的版本会下架。`
+    "等下一次检查通过后，这条 issue 会自动关闭。"
   ].join("\n");
 }
 

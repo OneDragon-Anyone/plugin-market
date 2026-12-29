@@ -141,6 +141,10 @@ export interface LockPlugin {
   rejectedPublishedAt?: string;
   /** issue 关掉之后记下的记号 免得每轮重复关 */
   rejectedResolved?: boolean;
+  /** 只有预发布版本、还没有正式版时发过的那条 issue */
+  prereleaseIssue?: number;
+  /** 发布正式版、issue 关掉之后记下的记号 免得每轮重复关 */
+  prereleaseResolved?: boolean;
   /** 已经提醒过解析不到提交的 tag：只提醒一次，能解析到提交后清掉 */
   unresolvedNotified?: string[];
   /** 已经说明过掉出 50 条窗口的已收录版本：只说明一次，回到窗口内清掉 */
